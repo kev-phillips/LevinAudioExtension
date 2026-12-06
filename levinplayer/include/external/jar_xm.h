@@ -156,6 +156,26 @@ void jar_xm_set_max_loop_count(jar_xm_context_t* ctx, uint8_t loopcnt);
 //** Get the loop count of the currently playing module. This value is 0 when the module is still playing, 1 when the module has looped once, etc.
 uint8_t jar_xm_get_loop_count(jar_xm_context_t* ctx);
 
+/* LevinPlayer: sections. A section is a stretch of the order list (from..to, inclusive) that
+   loops on its own: after its last order it goes back to its first, exactly on the row, so
+   the loop is seamless (orders before it, an intro say, play into it). A section can also wait
+   for a musical moment before it starts. With no section set, nothing changes. */
+#define JAR_XM_SECTION_NOW     1   /* the next row */
+#define JAR_XM_SECTION_BAR     2   /* the next bar (rows_per_bar) */
+#define JAR_XM_SECTION_PATTERN 3   /* the next pattern */
+#define JAR_XM_SECTION_END     4   /* when the playing section (or the song) comes round */
+
+//** Loop orders from..to from now on (the song carries on from where it is). from < 0: the whole song again. Clears any waiting section.
+void jar_xm_set_section(jar_xm_context_t* ctx, int from, int to);
+//** Start orders from..to (from their first row) at the next boundary (JAR_XM_SECTION_*). from < 0: the whole song, carrying on in place. A later call replaces a waiting one.
+void jar_xm_queue_section(jar_xm_context_t* ctx, int from, int to, int boundary, int rows_per_bar);
+//** The section playing: from and to, or -1 and -1 for the whole song.
+void jar_xm_get_section(jar_xm_context_t* ctx, int* from, int* to);
+//** Whether a section is waiting to start (1) or not (0).
+int jar_xm_section_waiting(jar_xm_context_t* ctx);
+//** Before a row starts (on its first tick): settle where it is (position jumps, pattern breaks, sections) without playing it, so a host can read the position it's about to play. Optional: jar_xm_generate_samples does this anyway.
+void jar_xm_prepare_row(jar_xm_context_t* ctx);
+
 //** Mute or unmute a channel.
 // * @note Channel numbers go from 1 to jar_xm_get_number_of_channels(...).
 // * @return whether the channel was muted.
@@ -504,6 +524,11 @@ struct jar_xm_sample_s {
 
      uint16_t extra_ticks; /* Extra ticks to be played before going to the next row - Used for EEy effect */
 
+     int16_t section_from, section_to; /* LevinPlayer: the section looping (-1: the whole song) */
+     int16_t next_from, next_to;       /* a section waiting to start */
+     uint8_t next_boundary;            /* JAR_XM_SECTION_*, 0: nothing waiting */
+     uint8_t rows_per_bar;
+
      uint8_t* row_loop_count; /* Array of size MAX_NUM_ROWS * module_length */
      uint8_t loop_count;
      uint8_t max_loop_count;
@@ -586,6 +611,9 @@ int jar_xm_create_context_safe(jar_xm_context_t** ctxp, const char* moddata, siz
     ctx->default_global_volume = 1.f;
     ctx->global_volume = ctx->default_global_volume;
     ctx->restart_reset = false;
+    ctx->section_from = ctx->section_to = ctx->next_from = ctx->next_to = -1;
+    ctx->next_boundary = 0;
+    ctx->rows_per_bar = 16;
 
     ctx->volume_ramp = (1.f / 128.f);
     ctx->panning_ramp = (1.f / 128.f);
@@ -1697,7 +1725,66 @@ static void jar_xm_key_off(jar_xm_channel_context_t* ch) {
     if(ch->instrument == NULL || !ch->instrument->volume_envelope.enabled) { jar_xm_cut_note(ch); } /* If no volume envelope is used, also cut the note */
 }
 
-static void jar_xm_row(jar_xm_context_t* ctx) {
+/* LevinPlayer sections, as a row is about to start: keep a section looping, and start a
+   waiting one when its moment comes. A section's repeats don't count as the song looping. */
+static void jar_xm_section_row(jar_xm_context_t* ctx, bool wrapped) {
+    const int len = ctx->module.length;
+    if (ctx->section_from >= len) ctx->section_from = ctx->section_to = -1;   /* the song got shorter */
+    const bool active = ctx->section_from >= 0;
+    const int index = ctx->current_table_index;
+    /* leaving it: past its last order, or the song came round to somewhere outside it (music
+       before the section, e.g. an intro, plays into it) */
+    const bool outside = active && (index > ctx->section_to || (wrapped && index < ctx->section_from));
+    int go_to = -1;
+    if (ctx->next_boundary) {
+        const uint8_t b = ctx->next_boundary;
+        const bool now = b == JAR_XM_SECTION_NOW
+            || (b == JAR_XM_SECTION_BAR && (ctx->rows_per_bar < 1 || ctx->current_row % ctx->rows_per_bar == 0))
+            || (b == JAR_XM_SECTION_PATTERN && ctx->current_row == 0)
+            || (b == JAR_XM_SECTION_END && (outside || (!active && wrapped)));
+        if (now) {
+            ctx->next_boundary = 0;
+            ctx->section_from = ctx->next_from < len ? ctx->next_from : -1;
+            ctx->section_to = ctx->section_from < 0 ? -1 : ctx->next_to >= len ? len - 1 : ctx->next_to;
+            if (ctx->section_from >= 0) go_to = ctx->section_from;
+        }
+    }
+    if (go_to < 0 && outside) go_to = ctx->section_from;   /* round again */
+    if (go_to >= 0) {
+        ctx->current_table_index = (uint8_t)go_to;
+        ctx->current_row = 0;
+        ctx->jump_row = 0;
+        memset(ctx->row_loop_count, 0, MAX_NUM_ROWS * ctx->module.length * sizeof(uint8_t));
+        ctx->restart_reset = false;   /* the section decides where the music goes; the tempo carries on */
+    }
+}
+
+void jar_xm_set_section(jar_xm_context_t* ctx, int from, int to) {
+    const int len = ctx->module.length;
+    ctx->next_boundary = 0;
+    if (from < 0 || from >= len) { ctx->section_from = ctx->section_to = -1; return; }
+    if (to < from) to = from;
+    if (to >= len) to = len - 1;
+    ctx->section_from = (int16_t)from; ctx->section_to = (int16_t)to;
+}
+
+void jar_xm_queue_section(jar_xm_context_t* ctx, int from, int to, int boundary, int rows_per_bar) {
+    if (boundary < JAR_XM_SECTION_NOW || boundary > JAR_XM_SECTION_END) boundary = JAR_XM_SECTION_BAR;
+    if (from < 0) { jar_xm_set_section(ctx, -1, -1); return; }   /* the whole song: carry on in place */
+    ctx->next_from = (int16_t)from; ctx->next_to = (int16_t)(to < from ? from : to);
+    ctx->rows_per_bar = (uint8_t)(rows_per_bar < 1 ? 1 : rows_per_bar > 255 ? 255 : rows_per_bar);
+    ctx->next_boundary = (uint8_t)boundary;
+}
+
+void jar_xm_get_section(jar_xm_context_t* ctx, int* from, int* to) {
+    if (from) *from = ctx->section_from;
+    if (to) *to = ctx->section_to;
+}
+
+int jar_xm_section_waiting(jar_xm_context_t* ctx) { return ctx->next_boundary ? 1 : 0; }
+
+void jar_xm_prepare_row(jar_xm_context_t* ctx) {
+    const bool wrapped = ctx->restart_reset;   /* the song just came round (see jar_xm_post_pattern_change) */
     if(ctx->position_jump) {
         ctx->current_table_index = ctx->jump_dest;
         ctx->current_row = ctx->jump_row;
@@ -1712,6 +1799,11 @@ static void jar_xm_row(jar_xm_context_t* ctx) {
         ctx->jump_row = 0;
         jar_xm_post_pattern_change(ctx);
     }
+    if (ctx->section_from >= 0 || ctx->next_boundary) jar_xm_section_row(ctx, wrapped || ctx->restart_reset);
+}
+
+static void jar_xm_row(jar_xm_context_t* ctx) {
+    jar_xm_prepare_row(ctx);
     if(ctx->restart_reset) {
         ctx->restart_reset = false;
         ctx->tempo = ctx->default_tempo; // reset to file default value

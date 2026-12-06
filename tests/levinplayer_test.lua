@@ -32,7 +32,19 @@ levinplayer = {
 	music_length = function() return 100 end,
 	music_position = function() return 1 end,
 	music_metadata = function() return metadata_text end,
+	-- sections, as the engine would report them
+	set_section = function(from, to) section = { from, to }; calls[#calls + 1] = { "set_section", from, to } end,
+	queue_section = function(from, to, boundary, rows) waiting = { from, to, boundary, rows }; calls[#calls + 1] = { "queue_section", from, to, boundary, rows } end,
+	section_from = function() return section[1] end,
+	section_to = function() return section[2] end,
+	is_section_waiting = function() return waiting ~= nil end,
 }
+section = { -1, -1 }
+waiting = nil
+-- the engine reaching a waiting section's moment
+local function engine_starts_waiting()
+	if waiting then section = { waiting[1], waiting[1] >= 0 and waiting[2] or -1 }; waiting = nil end
+end
 
 local player = require("levinplayer.levinplayer")
 
@@ -43,6 +55,15 @@ local fixtures = {
 		channels = { drama = { 3 }, bass = { 2 }, mystery = { 7 } },
 		start_volumes = { drama = 0.0, mystery = 0.25 },
 		cues = { { id = "chorus", order = 4, row = 0 } },
+	},
+	SECTIONS = {
+		title = "Caves",
+		rows_per_bar = 16,
+		sections = {
+			{ name = "intro", from = 0, to = 1, next = "calm" },
+			{ name = "calm", from = 2, to = 5 },
+			{ name = "boss", from = 6, to = 7 },
+		},
 	},
 }
 player.set_json_decoder(function(text)
@@ -202,6 +223,71 @@ test("older native binary without music_metadata", function()
 	eq(player.metadata(), nil)
 	eq(table.concat(player.group_channels("drama"), ","), "5,6")
 	levinplayer.music_metadata = saved
+end)
+
+test("sections: listed from the file, play_section queues on the next bar", function()
+	metadata_text = "SECTIONS"
+	section = { -1, -1 }; waiting = nil
+	player.define_track("caves", "/res/caves.levinaudio")
+	player.play_track("caves")
+	eq(table.concat(player.sections(), ","), "intro,calm,boss")
+	eq(player.section("boss").from, 6)
+	eq(player.play_section("boss"), true)
+	local q = find_calls("queue_section")[1]
+	eq(q[2], 6) ; eq(q[3], 7) ; eq(q[4], 2, "bar") ; eq(q[5], 16, "rows per bar")
+	eq(player.is_section_waiting(), true)
+	engine_starts_waiting()
+	eq(player.current_section(), "boss")
+end)
+
+test("sections: boundaries, the whole song again, unknown names", function()
+	player.play_section("calm", { boundary = "pattern" })
+	eq(waiting[3], 3)
+	player.play_section("calm", { boundary = "now" })
+	eq(waiting[3], 1)
+	player.play_section("calm", { boundary = "end" })
+	eq(waiting[3], 4)
+	player.play_section(nil)
+	eq(waiting[1], -1)
+	engine_starts_waiting()
+	eq(player.current_section(), nil)
+	local old_print = print
+	local warned = false
+	print = function() warned = true end
+	eq(player.play_section("nope"), false)
+	print = old_print
+	eq(warned, true)
+end)
+
+test("sections: one with next queues it for when it comes round, and on_section hears", function()
+	section = { -1, -1 }; waiting = nil
+	player.play_track("caves")
+	local heard = {}
+	local fn = player.on_section(function(name) heard[#heard + 1] = tostring(name) end)
+	player.update(0, state(0, 0, 0))
+	player.play_section("intro", { boundary = "now" })
+	engine_starts_waiting()
+	player.update(0, state(0, 0, 1))
+	eq(heard[1], "intro")
+	eq(waiting and waiting[1], 2, "calm queued")
+	eq(waiting[3], 4, "for when intro comes round")
+	engine_starts_waiting()
+	player.update(0, state(2, 2, 0))
+	eq(heard[2], "calm")
+	eq(waiting, nil, "calm loops: nothing queued")
+	player.remove_section_listener(fn)
+end)
+
+test("sections: older native binary without them", function()
+	local saved = levinplayer.queue_section
+	levinplayer.queue_section = nil
+	local old_print = print
+	local warned = false
+	print = function() warned = true end
+	eq(player.play_section("calm"), false)
+	print = old_print
+	eq(warned, true)
+	levinplayer.queue_section = saved
 end)
 
 print(string.format("%d passed, %d failed", passed, failed))

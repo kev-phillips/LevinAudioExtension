@@ -423,6 +423,51 @@ static int musicmetadata(lua_State *L)
     return 1;
 }
 
+// Sections: a stretch of the song's order list (orders from 0) that loops on its own, and
+// moving to another at the next boundary: 1 row, 2 bar, 3 pattern, 4 when the playing section
+// (or the song) comes round. The helper's player.play_section(name) uses these. XM only.
+static int setsection(lua_State *L)
+{
+    int from = (int)luaL_checkinteger(L, 1);
+    int to = (int)luaL_optinteger(L, 2, from);
+    if (!IsMusicReady(music)) { dmLogWarning("set_section: no music loaded."); return 0; }
+    SetMusicSection(music, from, to);
+    return 0;
+}
+
+static int queuesection(lua_State *L)
+{
+    int from = (int)luaL_checkinteger(L, 1);
+    int to = (int)luaL_optinteger(L, 2, from);
+    int boundary = (int)luaL_optinteger(L, 3, 2);
+    int rows_per_bar = (int)luaL_optinteger(L, 4, 16);
+    if (!IsMusicReady(music)) { dmLogWarning("queue_section: no music loaded."); return 0; }
+    QueueMusicSection(music, from, to, boundary, rows_per_bar);
+    return 0;
+}
+
+static int sectionfrom(lua_State *L)
+{
+    int from = -1;
+    if (IsMusicReady(music)) GetMusicSection(music, &from, NULL);
+    lua_pushinteger(L, from);
+    return 1;
+}
+
+static int sectionto(lua_State *L)
+{
+    int to = -1;
+    if (IsMusicReady(music)) GetMusicSection(music, NULL, &to);
+    lua_pushinteger(L, to);
+    return 1;
+}
+
+static int issectionwaiting(lua_State *L)
+{
+    lua_pushboolean(L, IsMusicReady(music) && GetMusicSection(music, NULL, NULL) != 0);
+    return 1;
+}
+
 static int unloadmusic(lua_State *L)
 {
     if (IsMusicReady(music))
@@ -880,6 +925,11 @@ static const luaL_reg Module_methods[] =
     {"load_music", loadmusic},
     {"load_music_resource", loadmusic_resource},
     {"music_metadata", musicmetadata},
+    {"set_section", setsection},
+    {"queue_section", queuesection},
+    {"section_from", sectionfrom},
+    {"section_to", sectionto},
+    {"is_section_waiting", issectionwaiting},
     {"unload_music", unloadmusic},
     {"build_path", buildpath},
     {"master_volume", mastervolume},

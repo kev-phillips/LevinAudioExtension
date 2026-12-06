@@ -2215,6 +2215,36 @@ void SetMusicInterpolation(Music music, int mode)
 #endif
 }
 
+// Sections (jar_xm_set_section / jar_xm_queue_section): a stretch of the order list that
+// loops on its own, and moving to another on the next row, bar, pattern or section end.
+void SetMusicSection(Music music, int from, int to)
+{
+#if defined(SUPPORT_FILEFORMAT_XM)
+    if (music.ctxType == MUSIC_MODULE_XM && music.ctxData) jar_xm_set_section((jar_xm_context_t *)music.ctxData, from, to);
+#endif
+}
+
+void QueueMusicSection(Music music, int from, int to, int boundary, int rowsPerBar)
+{
+#if defined(SUPPORT_FILEFORMAT_XM)
+    if (music.ctxType == MUSIC_MODULE_XM && music.ctxData) jar_xm_queue_section((jar_xm_context_t *)music.ctxData, from, to, boundary, rowsPerBar);
+#endif
+}
+
+int GetMusicSection(Music music, int *from, int *to)
+{
+    if (from) *from = -1;
+    if (to) *to = -1;
+#if defined(SUPPORT_FILEFORMAT_XM)
+    if (music.ctxType == MUSIC_MODULE_XM && music.ctxData)
+    {
+        jar_xm_get_section((jar_xm_context_t *)music.ctxData, from, to);
+        return jar_xm_section_waiting((jar_xm_context_t *)music.ctxData);
+    }
+#endif
+    return 0;
+}
+
 int GetMusicInterpolation(Music music)
 {
 #if defined(SUPPORT_FILEFORMAT_XM)

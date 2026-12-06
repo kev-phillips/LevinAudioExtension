@@ -7,6 +7,9 @@ local last_position = nil
 local current_metadata = nil
 local cue_listeners = {}
 local last_cue_position = nil
+local section_listeners = {}
+local section_seen = { from = nil, to = nil }
+local run_sections
 local json_decoder = nil
 local tracks = {}
 local playlists = {}
@@ -269,6 +272,35 @@ local function current_cues()
 	return cues
 end
 
+-- Sections for the current track: the file's, overridden by any of the same name passed
+-- to define_track (game code wins), as with groups.
+local function current_sections()
+	local list, at = {}, {}
+	for _, section in ipairs(current_metadata and current_metadata.sections or {}) do
+		list[#list + 1] = section
+		at[section.name] = #list
+	end
+	local track = manager.current_track
+	for _, section in ipairs(track and track.sections or {}) do
+		if at[section.name] then
+			list[at[section.name]] = section
+		else
+			list[#list + 1] = section
+			at[section.name] = #list
+		end
+	end
+	return list
+end
+
+local function find_section(name)
+	for _, section in ipairs(current_sections()) do
+		if section.name == name then
+			return section
+		end
+	end
+	return nil
+end
+
 local function emit_cue(cue, state)
 	for _, key in ipairs({ cue.id or "", "*" }) do
 		local listeners = cue_listeners[key]
@@ -337,6 +369,7 @@ local function load_track(track, options)
 	end
 	manager.current_track = track
 	apply_metadata(track)
+	section_seen = { from = nil, to = nil }
 	native.play_music()
 	native.music_volume(options.volume ~= nil and options.volume or track.volume or 1.0)
 	native.music_pitch(track.pitch or 1.0)
@@ -444,6 +477,7 @@ function M.update(dt, state)
 	native.update_fades(dt or 0)
 	local executed = run_queued_actions(state)
 	run_cues(state)
+	run_sections()
 	if update_auto_advance(dt or 0) then
 		executed = executed + 1
 	end
@@ -741,6 +775,115 @@ function M.refresh_metadata()
 	local track = manager.current_track or {}
 	apply_metadata(track)
 	return current_metadata
+end
+
+-- ---- sections ---------------------------------------------------------------------
+-- A section is a named stretch of the song's order list that loops on its own until the
+-- game moves on (the file's "sections" metadata: { name, from, to, next }, orders from 0).
+--   player.play_section("calm")                            -- starts on the next bar
+--   player.play_section("boss", { boundary = "pattern" })
+--   player.play_section(nil)                               -- the whole song again, in place
+-- boundary: "now" (the next row), "bar" (default), "pattern", or "end" (when the playing
+-- section, or the song, comes round). A section with `next` goes on to it when it comes
+-- round: an intro into its loop, a stinger back to the groove. The loop and the switch happen
+-- in the engine, exactly on the row; update() only follows them.
+local SECTION_BOUNDARY = { now = 1, row = 1, bar = 2, pattern = 3, order = 3, ["end"] = 4 }
+
+function M.sections()
+	local names = {}
+	for _, section in ipairs(current_sections()) do
+		names[#names + 1] = section.name
+	end
+	return names
+end
+
+function M.section(name)
+	return find_section(name)
+end
+
+function M.play_section(name, options)
+	options = options or {}
+	if not native.queue_section then
+		print("levinplayer: sections need a LevinPlayer with queue_section (update the extension).")
+		return false
+	end
+	if name == nil then
+		native.queue_section(-1, -1, 1, 0)
+		return true
+	end
+	local section = find_section(name)
+	if not section then
+		print("levinplayer: no section called " .. tostring(name) .. ".")
+		return false
+	end
+	local boundary = SECTION_BOUNDARY[options.boundary or "bar"]
+	if not boundary then
+		print("levinplayer: play_section boundary is now, bar, pattern or end (not " .. tostring(options.boundary) .. ").")
+		boundary = 2
+	end
+	local rows = options.rows_per_bar or (current_metadata and current_metadata.rows_per_bar) or 16
+	native.queue_section(section.from, section.to or section.from, boundary, rows)
+	return true
+end
+
+-- The section playing (its name), or nil for the whole song.
+function M.current_section()
+	if not native.section_from then
+		return nil
+	end
+	local from, to = native.section_from(), native.section_to()
+	if from < 0 then
+		return nil
+	end
+	for _, section in ipairs(current_sections()) do
+		if section.from == from and (section.to or section.from) == to then
+			return section.name
+		end
+	end
+	return nil
+end
+
+function M.is_section_waiting()
+	return native.is_section_waiting ~= nil and native.is_section_waiting() or false
+end
+
+-- Calls fn(name) when a section starts (nil: the whole song again). Requires player.update.
+function M.on_section(fn)
+	assert(type(fn) == "function", "on_section requires a function")
+	section_listeners[#section_listeners + 1] = fn
+	return fn
+end
+
+function M.remove_section_listener(fn)
+	for i = #section_listeners, 1, -1 do
+		if section_listeners[i] == fn or fn == nil then
+			table.remove(section_listeners, i)
+		end
+	end
+end
+
+-- Follows the engine: tells on_section, and queues a section's `next` for when it comes round.
+run_sections = function()
+	if not native.section_from or not manager.current_track then
+		return
+	end
+	local from, to = native.section_from(), native.section_to()
+	if from == section_seen.from and to == section_seen.to then
+		return
+	end
+	local first = section_seen.from == nil and from < 0
+	section_seen = { from = from, to = to }
+	if first then
+		return
+	end
+	local name = M.current_section()
+	local section = name and find_section(name)
+	if section and section["next"] and find_section(section["next"]) and not M.is_section_waiting() then
+		M.play_section(section["next"], { boundary = "end" })
+	end
+	for i = 1, #section_listeners do
+		section_listeners[i](name)
+	end
 end
 
 -- Calls fn(cue, state) when playback reaches a cue. Cues come from the file's

@@ -239,6 +239,9 @@ void SetMusicChannelMuted(Music music, int channel, bool muted);// Mute or unmut
 bool IsMusicChannelMuted(Music music, int channel);             // Check if a tracker channel is muted
 void SetMusicInterpolation(Music music, int mode);              // XM: 0 none, 1 linear, 2 cubic, 3 8-tap sinc
 int GetMusicInterpolation(Music music);                         // XM: the mode in use (-1: not an XM)
+void SetMusicSection(Music music, int from, int to);            // XM: loop orders from..to (from < 0: the whole song)
+void QueueMusicSection(Music music, int from, int to, int boundary, int rowsPerBar); // XM: start a section at the next boundary (1 row, 2 bar, 3 pattern, 4 section end)
+int GetMusicSection(Music music, int *from, int *to);           // XM: the section playing (-1, -1: the whole song); returns 1 while one is waiting
 void SetMusicChannelVolume(Music music, int channel, float volume); // Set additional tracker channel gain
 float GetMusicChannelVolume(Music music, int channel);          // Get additional tracker channel gain
 float GetMusicTimeLength(Music music);                          // Get music time length (in seconds)
