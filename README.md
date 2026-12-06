@@ -203,6 +203,26 @@ player.on_cue("*", function(cue) print("cue", cue.id) end)
 
 Cues need `player.update(dt, levinplayer.tracker_state())` each frame, like queued actions. `player.metadata()` returns the decoded table (or `nil`); call `player.refresh_metadata()` if you load with the native functions directly. Station and tag filtering only sees file tags after a track has been loaded once, so give `define_track` tags you filter on.
 
+### Sections
+
+A section is a named part of a song's order list that loops on its own until the game moves on. STÖRM saves them in the metadata:
+
+```json
+"rows_per_bar": 16,
+"sections": [
+  { "name": "intro", "from": 0, "to": 1, "next": "calm" },
+  { "name": "calm",  "from": 2, "to": 5 },
+  { "name": "boss",  "from": 6, "to": 7 }
+]
+```
+
+```lua
+player.play_section("calm")                             -- on the next bar
+player.play_section("boss", { boundary = "pattern" })   -- "now", "bar", "pattern" or "end"
+player.play_section(nil)                                -- the whole song again, carrying on in place
+player.on_section(function(name) print("now in", name) end)
+```
+
 The byte layout is documented in `levinplayer/include/levinaudio.h`. Unknown chunks are skipped, so files with extra data (such as editor project data) still play in this player.
 
 ## Tests
