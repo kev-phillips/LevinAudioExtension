@@ -116,10 +116,20 @@ static void UpdateFadeState(float dt)
     }
 }
 
+// A project's songs (Export for games): the parsed file (pointing into resource_music_data),
+// and the song playing, built as its patterns with the project's instruments.
+static LevinAudioFile music_pack;
+static int music_pack_loaded = 0;
+static int music_song = 0;
+static unsigned char *music_song_xm = 0;
+
 static void FreeResourceMusicData()
 {
     music_meta = 0;
     music_meta_size = 0;
+    music_pack_loaded = 0;
+    music_song = 0;
+    if (music_song_xm) { free(music_song_xm); music_song_xm = 0; }
     if (resource_music_data)
     {
         free(resource_music_data);
@@ -167,6 +177,9 @@ static Music LoadMusicFromResourceData(const char *ext, const char *label)
         {
             music_meta = file.meta;
             music_meta_size = file.meta_size;
+            music_pack = file;
+            music_pack_loaded = 1;
+            music_song = 0;
             Music m = LoadMusicStreamFromMemory(file.module_ext, file.module, (int)file.module_size);
             // Recordings (1.3): decode the Ogg audio once and lend its slices to the module's samples
             if (IsMusicReady(m) && file.slice_count && file.module_ext[1] == 'x')
@@ -465,6 +478,86 @@ static int sectionto(lua_State *L)
 static int issectionwaiting(lua_State *L)
 {
     lua_pushboolean(L, IsMusicReady(music) && GetMusicSection(music, NULL, NULL) != 0);
+    return 1;
+}
+
+// ---- the songs of a project (a game file from STÖRM's Export for games) ----
+// music_song_count(): how many songs the loaded file holds (1 for an ordinary file, 0 for none
+// or a plain XM/MOD). music_song_metadata(i): song i's metadata (JSON), from 1. select_song(i):
+// make song i the music (stopped, ready for play_music), its metadata music_metadata().
+static int musicsongcount(lua_State *L)
+{
+    lua_pushinteger(L, IsMusicReady(music) && music_pack_loaded ? levinaudio_song_count(&music_pack) : 0);
+    return 1;
+}
+
+static int musicsongmetadata(lua_State *L)
+{
+    const int index = (int)luaL_checkinteger(L, 1) - 1;
+    LevinAudioFile song;
+    if (!music_pack_loaded || !levinaudio_song(&music_pack, index, &song) || !song.meta_size)
+    {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_pushlstring(L, song.meta, song.meta_size);
+    return 1;
+}
+
+static int musicsong(lua_State *L)
+{
+    lua_pushinteger(L, music_pack_loaded ? music_song + 1 : 0);
+    return 1;
+}
+
+static int selectsong(lua_State *L)
+{
+    const int index = (int)luaL_checkinteger(L, 1) - 1;
+    LevinAudioFile song;
+    if (!music_pack_loaded || !levinaudio_song(&music_pack, index, &song) || song.module_ext[1] != 'x')
+    {
+        dmLogWarning("select_song: no song %d in the loaded music.", index + 1);
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    // the song's patterns with the project's instruments (the first song is already whole)
+    unsigned char *joined = 0;
+    uint32_t size = song.module_size;
+    if (index > 0)
+    {
+        joined = levinaudio_join_xm(song.module, song.module_size, music_pack.module, music_pack.module_size, &size);
+        if (!joined)
+        {
+            dmLogError("select_song: song %d could not be read.", index + 1);
+            lua_pushboolean(L, 0);
+            return 1;
+        }
+    }
+    if (IsMusicReady(music))
+    {
+        if (IsMusicStreamPlaying(music)) FadeOutAudioOutput();
+        StopMusicStream(music);
+        UnloadMusicStream(music);
+        RestoreAudioOutput(false);
+        levinrecordings_free(&music_recordings);
+        music = Music();
+    }
+    ClearFadeState();
+    if (music_song_xm) free(music_song_xm);
+    music_song_xm = joined;
+    music = LoadMusicStreamFromMemory(".xm", joined ? joined : song.module, (int)size);
+    music_meta = song.meta;
+    music_meta_size = song.meta_size;
+    music_song = index;
+    // the recordings' slices fill the project's instruments, whichever song plays them
+    if (IsMusicReady(music) && music_pack.slice_count)
+    {
+        int attached = levinrecordings_attach(&music_recordings, &music_pack, (jar_xm_context_t *)music.ctxData);
+        if (attached < music_pack.slice_count)
+            dmLogWarning("select_song: %d of %d recording slices could not be loaded.", music_pack.slice_count - attached, music_pack.slice_count);
+    }
+    ApplyInterpolation();
+    lua_pushboolean(L, IsMusicReady(music));
     return 1;
 }
 
@@ -925,6 +1018,10 @@ static const luaL_reg Module_methods[] =
     {"load_music", loadmusic},
     {"load_music_resource", loadmusic_resource},
     {"music_metadata", musicmetadata},
+    {"music_song_count", musicsongcount},
+    {"music_song_metadata", musicsongmetadata},
+    {"music_song", musicsong},
+    {"select_song", selectsong},
     {"set_section", setsection},
     {"queue_section", queuesection},
     {"section_from", sectionfrom},

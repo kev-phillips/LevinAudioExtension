@@ -38,7 +38,12 @@ levinplayer = {
 	section_from = function() return section[1] end,
 	section_to = function() return section[2] end,
 	is_section_waiting = function() return waiting ~= nil end,
+	-- a project's songs (a game file from Export for games)
+	music_song_count = function() return songs and #songs or 1 end,
+	music_song_metadata = function(i) return songs and songs[i] or metadata_text end,
+	select_song = function(i) calls[#calls + 1] = { "select_song", i }; if not songs or not songs[i] then return false end; metadata_text = songs[i]; return true end,
 }
+songs = nil
 section = { -1, -1 }
 waiting = nil
 -- the engine reaching a waiting section's moment
@@ -56,6 +61,8 @@ local fixtures = {
 		start_volumes = { drama = 0.0, mystery = 0.25 },
 		cues = { { id = "chorus", order = 4, row = 0 } },
 	},
+	PACK1 = { title = "Voyage", channels = { drums = { 1, 2 } } },
+	PACK2 = { title = "Caves", channels = { drums = { 3 }, bass = { 4 } }, start_volumes = { bass = 0.0 } },
 	SECTIONS = {
 		title = "Caves",
 		rows_per_bar = 16,
@@ -288,6 +295,57 @@ test("sections: older native binary without them", function()
 	print = old_print
 	eq(warned, true)
 	levinplayer.queue_section = saved
+end)
+
+test("songs: a game file's songs by name, each with its own groups and start volumes", function()
+	songs = { "PACK1", "PACK2" }
+	metadata_text = "PACK1"
+	player.define_track("game", "/res/game.levinaudio")
+	player.play_track("game")
+	eq(table.concat(player.songs(), ","), "Voyage,Caves")
+	eq(player.current_song(), "Voyage")
+	eq(table.concat(player.group_channels("drums"), ","), "1,2")
+	calls = {}
+	eq(player.play_song("Caves"), true)
+	eq(find_calls("select_song")[1][2], 2)
+	eq(#find_calls("play_music"), 1, "plays")
+	local name, index = player.current_song()
+	eq(name, "Caves") ; eq(index, 2)
+	eq(table.concat(player.group_channels("drums"), ","), "3", "its own groups")
+	local quiet = false
+	for _, c in ipairs(find_calls("set_channel_volume")) do if c[2] == 4 and c[3] == 0.0 then quiet = true end end
+	eq(quiet, true, "its start volumes")
+	eq(player.play_song(1), true)
+	eq(player.current_song(), "Voyage")
+end)
+
+test("songs: an unknown song, and loading a track starts at its first song", function()
+	local old_print = print
+	local warned = false
+	print = function() warned = true end
+	eq(player.play_song("Nope"), false)
+	eq(player.play_song(7), false)
+	print = old_print
+	eq(warned, true)
+	player.play_song("Caves")
+	metadata_text = "PACK1"
+	player.play_track("game")
+	eq(player.current_song(), "Voyage")
+	songs = nil
+end)
+
+test("songs: an ordinary file is one song; an older native binary has no songs", function()
+	metadata_text = "META"
+	player.define_track("attic", "/res/attic.levinaudio")
+	player.play_track("attic")
+	eq(table.concat(player.songs(), ","), "Whispers in the Attic")
+	local saved = levinplayer.select_song
+	levinplayer.select_song = nil
+	local old_print = print
+	print = function() end
+	eq(player.play_song("Whispers in the Attic"), false)
+	print = old_print
+	levinplayer.select_song = saved
 end)
 
 print(string.format("%d passed, %d failed", passed, failed))

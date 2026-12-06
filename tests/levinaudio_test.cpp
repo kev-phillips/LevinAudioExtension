@@ -108,6 +108,52 @@ int main(int argc, char **argv)
         CHECK(levinaudio_parse(v.data(), (uint32_t)v.size(), &f) == 0);
     }
 
+    { // a project's songs (Export for games): SONG chunks, each song read on its own, and the
+      // join of a song's patterns with the first song's instruments
+        // a tiny XM: header (60 + 20 bytes, no order table), `patterns` 2-row patterns, then `tail`
+        auto xm = [](uint16_t patterns, uint16_t instruments, const std::string &tail) {
+            std::string x = "Extended Module: ";
+            x += std::string(20, 'n') + "\x1a" + std::string(20, 't') + std::string("\x04\x01", 2);
+            std::vector<unsigned char> v(x.begin(), x.end());
+            put_u32(v, 20);
+            const uint16_t f[8] = { 1, 0, 4, patterns, instruments, 1, 6, 125 };
+            for (uint16_t w : f) { v.push_back((unsigned char)(w & 0xff)); v.push_back((unsigned char)(w >> 8)); }
+            for (uint16_t p = 0; p < patterns; ++p) { put_u32(v, 9); v.push_back(0); v.push_back(2); v.push_back(0); v.push_back(2); v.push_back(0); v.push_back(0x80); v.push_back(0x80); }
+            v.insert(v.end(), tail.begin(), tail.end());
+            return std::string(v.begin(), v.end());
+        };
+        const std::string pool = xm(1, 3, "INSTRUMENTS"), song = xm(2, 0, "");
+        std::vector<unsigned char> inner = header();
+        chunk(inner, "META", "{\"title\":\"Caves\"}");
+        chunk(inner, "XM  ", song);
+        std::vector<unsigned char> v = header();
+        chunk(v, "META", "{\"title\":\"Voyage\"}");
+        chunk(v, "XM  ", pool);
+        chunk(v, "SONG", std::string(inner.begin(), inner.end()));
+        chunk(v, "SONG", "not a container");   // skipped
+        CHECK(levinaudio_parse(v.data(), (uint32_t)v.size(), &f) == 1);
+        CHECK(levinaudio_song_count(&f) == 2);
+        LevinAudioFile s0, s1;
+        CHECK(levinaudio_song(&f, 0, &s0) == 1 && s0.module == f.module);
+        CHECK(levinaudio_song(&f, 1, &s1) == 1);
+        CHECK(s1.meta_size == 17 && memcmp(s1.meta, "{\"title\":\"Caves\"}", 17) == 0);
+        CHECK(levinaudio_song(&f, 2, &s1) == 0);
+        levinaudio_song(&f, 1, &s1);
+        CHECK(levinaudio_xm_instruments_at(s1.module, s1.module_size) == s1.module_size);
+        CHECK(levinaudio_xm_instruments_at(f.module, f.module_size) == f.module_size - 11);
+        uint32_t n = 0;
+        unsigned char *joined = levinaudio_join_xm(s1.module, s1.module_size, f.module, f.module_size, &n);
+        CHECK(joined != 0 && n == s1.module_size + 11);
+        CHECK(joined && joined[72] == 3 && joined[70] == 2);                      // the pool's instruments, the song's patterns
+        CHECK(joined && memcmp(joined + s1.module_size, "INSTRUMENTS", 11) == 0);
+        free(joined);
+        CHECK(levinaudio_join_xm((const unsigned char *)"junk", 4, f.module, f.module_size, &n) == 0);
+        LevinAudioFile one;   // an ordinary file is one song
+        std::vector<unsigned char> w = header();
+        chunk(w, "XM  ", pool);
+        CHECK(levinaudio_parse(w.data(), (uint32_t)w.size(), &one) == 1 && levinaudio_song_count(&one) == 1);
+    }
+
     if (argc == 3)
     { // file made by tools/levinaudio.py round-trips to the original module bytes
         std::vector<unsigned char> packed = read_file(argv[1]);

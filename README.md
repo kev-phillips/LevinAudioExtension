@@ -223,6 +223,19 @@ player.play_section(nil)                                -- the whole song again,
 player.on_section(function(name) print("now in", name) end)
 ```
 
+### Songs
+
+A STÖRM project holds several songs that share one set of instruments and recordings. **Export for games** writes it as one `.levinaudio` file: every song, the shared sounds stored once.
+
+```lua
+player.define_track("music", "/music/game.levinaudio")
+player.play_track("music")      -- the first song
+player.play_song("Caves")       -- another song in the file, by name (or number, from 1)
+print(table.concat(player.songs(), ", "), player.current_song())
+```
+
+Each song brings its own groups, start volumes, cues, moods and sections. Switching builds the song from the file already loaded (its patterns with the shared instruments), so no file is read again; the recordings' slices fill the same instruments whichever song plays. The natives are `levinplayer.music_song_count()`, `music_song_metadata(i)`, `music_song()` and `select_song(i)` (songs from 1). An ordinary `.levinaudio` is one song; older players open a project file and play its first song.
+
 The byte layout is documented in `levinplayer/include/levinaudio.h`. Unknown chunks are skipped, so files with extra data (such as editor project data) still play in this player.
 
 ## Tests

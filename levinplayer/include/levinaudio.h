@@ -27,16 +27,22 @@
 //           uint32 start, uint32 frames, uint32 loop start, uint32 loop length
 //           (all in frames of that recording). Each slice fills a placeholder
 //           (empty) sample in the module, decoded when the file is loaded.
+//   "SONG"  another song of a project (LevinPlayer 1.4): a whole .levinaudio container of its
+//           own (its META, and an XM with patterns and no instruments). The XM chunk above is
+//           the first song, holding every instrument the project's songs share. Up to 64.
+//           A song is played as its patterns with those instruments: levinaudio_join_xm.
 //   other   ignored (e.g. "EDIT" holds editor project data)
 //
 // This header has no Defold or raylib dependencies so it can be unit tested
 // on its own.
 
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define LEVINAUDIO_VERSION 1
 #define LEVINAUDIO_MAX_RECORDINGS 8
+#define LEVINAUDIO_MAX_SONGS 64
 
 typedef struct LevinAudioFile
 {
@@ -50,6 +56,9 @@ typedef struct LevinAudioFile
     uint32_t recording_size[LEVINAUDIO_MAX_RECORDINGS];
     const unsigned char *slices;      // SLCS entries (20 bytes each), or 0
     uint16_t slice_count;
+    const unsigned char *song[LEVINAUDIO_MAX_SONGS];   // the project's other songs (SONG chunks)
+    uint32_t song_size[LEVINAUDIO_MAX_SONGS];
+    uint16_t song_count;
 } LevinAudioFile;
 
 static inline uint32_t levinaudio_read_u32(const unsigned char *p)
@@ -116,10 +125,72 @@ static inline int levinaudio_parse(const unsigned char *data, uint32_t size, Lev
                 if ((uint32_t)n * 20u <= chunk_size - 2) { out->slices = body + 2; out->slice_count = n; }
             }
         }
+        else if (memcmp(id, "SONG", 4) == 0)
+        {
+            if (out->song_count < LEVINAUDIO_MAX_SONGS && levinaudio_is_container(body, chunk_size))
+            {
+                out->song[out->song_count] = body;
+                out->song_size[out->song_count] = chunk_size;
+                out->song_count++;
+            }
+        }
         // Unknown chunks (EDIT, future additions) are skipped.
 
         pos += chunk_size;
     }
 
     return modules == 1;
+}
+
+// ---- songs of a project (Export for games) ----
+
+// How many songs: 1 for an ordinary file, more for a project.
+static inline int levinaudio_song_count(const LevinAudioFile *file)
+{
+    return file ? 1 + file->song_count : 0;
+}
+
+// Song `index` (0 = the first) as a file of its own: its META and its XM. For 0 that's the
+// file itself; the others have patterns but no instruments (see levinaudio_join_xm).
+static inline int levinaudio_song(const LevinAudioFile *file, int index, LevinAudioFile *out)
+{
+    if (!file || !out || index < 0 || index >= levinaudio_song_count(file)) return 0;
+    if (index == 0) { *out = *file; return 1; }
+    return levinaudio_parse(file->song[index - 1], file->song_size[index - 1], out);
+}
+
+// Where an XM's instruments start (after its header and patterns), or 0 if it's malformed.
+static inline uint32_t levinaudio_xm_instruments_at(const unsigned char *xm, uint32_t size)
+{
+    if (!xm || size < 80 || memcmp(xm, "Extended Module: ", 17) != 0) return 0;
+    uint32_t pos = 60 + levinaudio_read_u32(xm + 60);
+    const uint16_t patterns = (uint16_t)(xm[70] | (xm[71] << 8));
+    for (uint16_t p = 0; p < patterns; ++p)
+    {
+        if (pos > size || size - pos < 9) return 0;
+        const uint32_t header = levinaudio_read_u32(xm + pos);
+        const uint16_t packed = (uint16_t)(xm[pos + 7] | (xm[pos + 8] << 8));
+        if (header > size - pos || packed > size - pos - header) return 0;
+        pos += header + packed;
+    }
+    return pos <= size ? pos : 0;
+}
+
+// A song's XM with the project's instruments: the song's header and patterns, then the
+// instruments of the first song's XM (the pool). Returns a new buffer (free() it), or 0.
+static inline unsigned char *levinaudio_join_xm(const unsigned char *song_xm, uint32_t song_size,
+                                                const unsigned char *pool_xm, uint32_t pool_size, uint32_t *out_size)
+{
+    const uint32_t song_end = levinaudio_xm_instruments_at(song_xm, song_size);
+    const uint32_t pool_from = levinaudio_xm_instruments_at(pool_xm, pool_size);
+    if (!song_end || !pool_from) return 0;
+    const uint32_t size = song_end + (pool_size - pool_from);
+    unsigned char *out = (unsigned char *)malloc(size);
+    if (!out) return 0;
+    memcpy(out, song_xm, song_end);
+    memcpy(out + song_end, pool_xm + pool_from, pool_size - pool_from);
+    out[72] = pool_xm[72];   // the number of instruments: the pool's
+    out[73] = pool_xm[73];
+    if (out_size) *out_size = size;
+    return out;
 }

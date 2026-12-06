@@ -8,6 +8,7 @@ local current_metadata = nil
 local cue_listeners = {}
 local last_cue_position = nil
 local section_listeners = {}
+local current_song = 1
 local section_seen = { from = nil, to = nil }
 local run_sections
 local json_decoder = nil
@@ -370,6 +371,7 @@ local function load_track(track, options)
 	manager.current_track = track
 	apply_metadata(track)
 	section_seen = { from = nil, to = nil }
+	current_song = 1
 	native.play_music()
 	native.music_volume(options.volume ~= nil and options.volume or track.volume or 1.0)
 	native.music_pitch(track.pitch or 1.0)
@@ -775,6 +777,78 @@ function M.refresh_metadata()
 	local track = manager.current_track or {}
 	apply_metadata(track)
 	return current_metadata
+end
+
+-- ---- songs ------------------------------------------------------------------------
+-- A game file from STÖRM's Export for games holds a project's songs, their sounds stored once:
+--   player.define_track("music", "/music/game.levinaudio")
+--   player.play_track("music")             -- the first song
+--   player.play_song("Caves")              -- another song in it, by name (or number, from 1)
+-- Each song brings its own groups, start volumes, cues, moods and sections. Switching songs
+-- builds the new one from the file already loaded (no file is read again).
+local function song_names()
+	local names = {}
+	if not native.music_song_count then
+		return names
+	end
+	for i = 1, native.music_song_count() do
+		local text = native.music_song_metadata and native.music_song_metadata(i)
+		local ok, meta = false, nil
+		if text then
+			ok, meta = pcall(decode_json, text)
+		end
+		names[i] = ok and type(meta) == "table" and meta.title or ("Song " .. i)
+	end
+	return names
+end
+
+function M.songs()
+	return song_names()
+end
+
+function M.current_song()
+	if not manager.current_track then
+		return nil
+	end
+	return song_names()[current_song], current_song
+end
+
+function M.play_song(song, options)
+	options = options or {}
+	if not native.select_song then
+		print("levinplayer: songs need a LevinPlayer with select_song (update the extension).")
+		return false
+	end
+	local names, index = song_names(), nil
+	if type(song) == "number" then
+		index = names[song] and song or nil
+	else
+		for i, name in ipairs(names) do
+			if name == song then
+				index = i
+				break
+			end
+		end
+	end
+	if not index then
+		print("levinplayer: no song called " .. tostring(song) .. " in the music loaded" .. (#names > 0 and (" (it has: " .. table.concat(names, ", ") .. ")") or "") .. ".")
+		return false
+	end
+	M.clear_queue()
+	last_position = nil
+	manager.last_music_position = nil
+	native.stop_music_fade()
+	if not native.select_song(index) then
+		return false
+	end
+	current_song = index
+	apply_metadata(manager.current_track or {})
+	section_seen = { from = nil, to = nil }
+	local track = manager.current_track or {}
+	native.play_music()
+	native.music_volume(options.volume ~= nil and options.volume or track.volume or 1.0)
+	native.music_pitch(track.pitch or 1.0)
+	return true
 end
 
 -- ---- sections ---------------------------------------------------------------------
