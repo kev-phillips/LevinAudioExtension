@@ -159,6 +159,31 @@ static bool IsLevinAudioPath(const char *filePath)
     return true;
 }
 
+// Mix FX (1.5): a new song's BUSS chunk goes to the effects (levinmix.h, in raudio.cpp). The
+// room isn't reset by a new song: what stays the same keeps ringing, the rest glides.
+#define MIX_GLIDE_MS 250.f
+static int MetaInt(const char *meta, uint32_t size, const char *key)
+{
+    if (!meta || !size) return 0;
+    const size_t klen = strlen(key);
+    for (uint32_t i = 0; i + klen + 2 < size; ++i)
+    {
+        if (meta[i] != '"' || memcmp(meta + i + 1, key, klen) != 0 || meta[i + 1 + klen] != '"') continue;
+        uint32_t j = i + 2 + (uint32_t)klen;
+        while (j < size && (meta[j] == ':' || meta[j] == ' ')) ++j;
+        int v = 0;
+        while (j < size && meta[j] >= '0' && meta[j] <= '9') v = v * 10 + (meta[j++] - '0');
+        return v;
+    }
+    return 0;
+}
+static void MixForSong(const LevinAudioFile *file, const Music &m)
+{
+    if (!IsMusicReady(m)) return;
+    LevinMixRowsPerBar(file ? MetaInt(file->meta, file->meta_size, "rows_per_bar") : 0);
+    LevinMixSong(file ? file->buss : 0, file ? file->buss_size : 0, (int)m.stream.sampleRate, MIX_GLIDE_MS);
+}
+
 // Loads music from resource_music_data, which the caller has already filled.
 // Plain XM/MOD/OGG/etc. use `ext`; a .levinaudio container (detected by its
 // magic bytes, whatever the file is called) is unwrapped first and its
@@ -189,6 +214,7 @@ static Music LoadMusicFromResourceData(const char *ext, const char *label)
                 if (attached < file.slice_count)
                     dmLogWarning("levinplayer: '%s': %d of %d recording slices could not be loaded.", label, file.slice_count - attached, file.slice_count);
             }
+            MixForSong(&file, m);
             return m;
         }
         if (IsLevinAudioPath(label))
@@ -198,7 +224,9 @@ static Music LoadMusicFromResourceData(const char *ext, const char *label)
         }
         // Not ours after all (e.g. a MOD whose title happens to start with "LVNA"): load it normally.
     }
-    return LoadMusicStreamFromMemory(ext, bytes, (int)resource_music_size);
+    Music plain = LoadMusicStreamFromMemory(ext, bytes, (int)resource_music_size);
+    MixForSong(0, plain);
+    return plain;
 }
 
 // Reads a whole file into resource_music_data. Used for .levinaudio files
@@ -343,6 +371,7 @@ static int loadmusic(lua_State *L)
     else
     {
         music = LoadMusicStream(bundlePath);
+        MixForSong(0, music);
     }
 
     if (music.isLoaded)
@@ -434,6 +463,63 @@ static int musicmetadata(lua_State *L)
     }
     lua_pushlstring(L, music_meta, music_meta_size);
     return 1;
+}
+
+// ---- Mix FX (1.5) ----------------------------------------------------------------------
+// Scenes: the room's settings for a place ("cave", "underwater"), glided to over ms.
+//   levinplayer.fx_scene("cave", 800) -> true, or false if there's no scene of that name
+static int fxscene(lua_State *L)
+{
+    const char *name = luaL_checkstring(L, 1);
+    const float ms = (float)luaL_optnumber(L, 2, 0);
+    lua_pushboolean(L, LevinMixScene(name, ms));
+    return 1;
+}
+static int fxscenes(lua_State *L)
+{
+    lua_newtable(L);
+    for (int i = 0; i < LevinMixSceneCount(); ++i)
+    {
+        lua_pushstring(L, LevinMixSceneName(i));
+        lua_rawseti(L, -2, i + 1);
+    }
+    return 1;
+}
+static int fxcurrentscene(lua_State *L)
+{
+    const char *name = LevinMixSceneName(LevinMixCurrentScene());
+    if (name) lua_pushstring(L, name); else lua_pushnil(L);
+    return 1;
+}
+// A room from another .levinaudio file (its Mix FX slots 1, 2, EQ and scenes), for whatever
+// song plays: levinplayer.fx_load_env("/music/cave.levinaudio", 600). The file isn't kept.
+static int fxloadenv(lua_State *L)
+{
+    const char *resource_path = luaL_checkstring(L, 1);
+    const float ms = (float)luaL_optnumber(L, 2, MIX_GLIDE_MS);
+    void *raw = 0; uint32_t size = 0;
+    if (resource_factory == 0 || dmResource::GetRaw(resource_factory, resource_path, &raw, &size) != dmResource::RESULT_OK || !raw)
+    {
+        dmLogError("fx_load_env: could not load '%s'.", resource_path);
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    LevinAudioFile file;
+    if (!levinaudio_parse((const unsigned char *)raw, size, &file) || !file.buss)
+    {
+        dmLogError("fx_load_env: '%s' has no Mix FX.", resource_path);
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    LevinMixSetEnv(file.buss, file.buss_size, ms);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+// Back to the room the song came with.
+static int fxclearenv(lua_State *L)
+{
+    LevinMixSetEnv(0, 0, (float)luaL_optnumber(L, 1, MIX_GLIDE_MS));
+    return 0;
 }
 
 // Sections: a stretch of the song's order list (orders from 0) that loops on its own, and
@@ -556,6 +642,7 @@ static int selectsong(lua_State *L)
         if (attached < music_pack.slice_count)
             dmLogWarning("select_song: %d of %d recording slices could not be loaded.", music_pack.slice_count - attached, music_pack.slice_count);
     }
+    MixForSong(&song, music);   // the room stays; the song brings its own slot 3 and sends
     ApplyInterpolation();
     lua_pushboolean(L, IsMusicReady(music));
     return 1;
@@ -1023,6 +1110,11 @@ static const luaL_reg Module_methods[] =
     {"music_song", musicsong},
     {"select_song", selectsong},
     {"set_section", setsection},
+    {"fx_scene", fxscene},
+    {"fx_scenes", fxscenes},
+    {"fx_current_scene", fxcurrentscene},
+    {"fx_load_env", fxloadenv},
+    {"fx_clear_env", fxclearenv},
     {"queue_section", queuesection},
     {"section_from", sectionfrom},
     {"section_to", sectionto},
@@ -1083,6 +1175,7 @@ static dmExtension::Result FinalizeRAudio(dmExtension::Params* params)
     FreeResourceMusicData();
     ClearFadeState();
     CloseAudioDevice();
+    LevinMixFree();
     return dmExtension::RESULT_OK;
 }
 

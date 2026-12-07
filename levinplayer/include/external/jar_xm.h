@@ -494,8 +494,31 @@ struct jar_xm_sample_s {
  };
  typedef struct jar_xm_channel_context_s jar_xm_channel_context_t;
 
+ typedef struct { float cur, target, step; int left; } jar_xm_bus_gain_t;
+ typedef struct {
+     jar_xm_bus_gain_t gain[4];  // three sends and the amount to subtract from dry
+     unsigned moving;
+ } jar_xm_bus_route_t;
+
+ static inline void jar_xm_advance_bus(jar_xm_bus_route_t* route, int frames) {
+     if (!route->moving) return;
+     for (int s = 0; s < 4; ++s) {
+         jar_xm_bus_gain_t* gain = &route->gain[s];
+         if (gain->left > 0) {
+             gain->left = gain->left > frames ? gain->left - frames : 0;
+             gain->cur = gain->target - gain->step * gain->left;
+             if (!gain->left) route->moving &= ~(1u << s);
+         }
+     }
+ }
+
  struct jar_xm_context_s {
      void* allocated_memory;
+     float* bus_out;     // Levin Mix FX: if set, each frame's three stereo sends are added here (6 floats a frame)
+     float* bus_frame;
+     jar_xm_bus_route_t* bus_routes; // Levin's routes survive a tracker context replacement
+     unsigned bus_route_count;
+     bool no_clip;       // Levin Mix FX: leave the output unclipped (the effects clip it after)
      jar_xm_module_t module;
      uint32_t rate;
 
@@ -2150,6 +2173,9 @@ static void jar_xm_tick(jar_xm_context_t* ctx) {
 #define jar_xm_SINC_TAPS 8
 #define jar_xm_SINC_PHASES 512
 static float jar_xm_sinc_table[3][jar_xm_SINC_PHASES + 1][jar_xm_SINC_TAPS];
+/* each row's step to the next (row ph+1 minus row ph), worked out once: the same floats
+   jar_xm_interpolate would get by subtracting the rows every time */
+static float jar_xm_sinc_delta[3][jar_xm_SINC_PHASES + 1][jar_xm_SINC_TAPS];   /* (the last row: 0, for a phase that rounds up to exactly 1, where pf is 0) */
 static int jar_xm_sinc_ready = 0;
 static void jar_xm_make_sinc(void) {
     /* cutoffs, of the source's Nyquist: at or below its own rate, a little faster, much faster */
@@ -2170,6 +2196,9 @@ static void jar_xm_make_sinc(void) {
             }
             for (int k = 0; k < jar_xm_SINC_TAPS; k++) jar_xm_sinc_table[t][ph][k] = (float)(w[k] / sum);   /* DC gain 1 */
         }
+        for (int ph = 0; ph < jar_xm_SINC_PHASES; ph++)
+            for (int k = 0; k < jar_xm_SINC_TAPS; k++)
+                jar_xm_sinc_delta[t][ph][k] = jar_xm_sinc_table[t][ph + 1][k] - jar_xm_sinc_table[t][ph][k];
     }
     jar_xm_sinc_ready = 1;
 }
@@ -2194,10 +2223,28 @@ static float jar_xm_tap(jar_xm_channel_context_t* ch, const int16_t* data, int64
     if (k < 0 || k >= len) return 0.f;
     return JXS(data, (uint32_t)k);
 }
+/* Can the taps lo..hi be read straight from the sample, with no loop wrap or end to
+   handle? (Nearly always: only reads that reach a loop point or an end need jar_xm_tap.)
+   Gives the same values jar_xm_tap would, just without its checks per tap. */
+static int jar_xm_taps_direct(jar_xm_channel_context_t* ch, int64_t lo, int64_t hi) {
+    jar_xm_sample_t* smp = ch->sample;
+    int64_t lim = smp->length;
+    if (lo < 0) return 0;
+    if (smp->loop_type == jar_xm_FORWARD_LOOP && smp->loop_length > 0 && smp->loop_end < lim) lim = smp->loop_end;
+    if (smp->loop_type == jar_xm_PING_PONG_LOOP && smp->loop_length > 1) {
+        if (smp->loop_end < lim) lim = smp->loop_end;
+        if (lo < smp->loop_start && !ch->ping) return 0;
+    }
+    return hi < lim;
+}
 static float jar_xm_interpolate(jar_xm_channel_context_t* ch, const int16_t* data, double pos, int mode) {
     int64_t i = (int64_t)floor(pos);
     float f = (float)(pos - (double)i);
     if (mode == 2) {
+        if (jar_xm_taps_direct(ch, i - 1, i + 2)) {
+            const float p0 = JXS(data, (uint32_t)(i - 1)), p1 = JXS(data, (uint32_t)i), p2 = JXS(data, (uint32_t)(i + 1)), p3 = JXS(data, (uint32_t)(i + 2));
+            return p1 + 0.5f * f * (p2 - p0 + f * (2.f * p0 - 5.f * p1 + 4.f * p2 - p3 + f * (3.f * (p1 - p2) + p3 - p0)));
+        }
         float p0 = jar_xm_tap(ch, data, i - 1), p1 = jar_xm_tap(ch, data, i), p2 = jar_xm_tap(ch, data, i + 1), p3 = jar_xm_tap(ch, data, i + 2);
         return p1 + 0.5f * f * (p2 - p0 + f * (2.f * p0 - 5.f * p1 + 4.f * p2 - p3 + f * (3.f * (p1 - p2) + p3 - p0)));
     }
@@ -2211,6 +2258,12 @@ static float jar_xm_interpolate(jar_xm_channel_context_t* ch, const int16_t* dat
     const float* w0 = jar_xm_sinc_table[t][ph];
     const float* w1 = jar_xm_sinc_table[t][ph + 1];
     float y = 0.f;
+    if (jar_xm_taps_direct(ch, i - 3, i - 3 + jar_xm_SINC_TAPS - 1)) {
+        const int16_t* d = data + (i - 3);
+        const float* dw = jar_xm_sinc_delta[t][ph];
+        for (int k = 0; k < jar_xm_SINC_TAPS; k++) y += (w0[k] + dw[k] * pf) * JXS(d, k);
+        return y;
+    }
     for (int k = 0; k < jar_xm_SINC_TAPS; k++) y += (w0[k] + (w1[k] - w0[k]) * pf) * jar_xm_tap(ch, data, i - 3 + k);
     return y;
 }
@@ -2400,18 +2453,33 @@ static void jar_xm_mixdown(jar_xm_context_t* ctx, float* left, float* right) {
 
     for(uint8_t i = 0; i < ctx->module.num_channels; ++i) {
         jar_xm_channel_context_t* ch = ctx->channels + i;
+        jar_xm_bus_route_t* route = ctx->bus_frame && i < ctx->bus_route_count ? ctx->bus_routes + i : NULL;
+        if (route) jar_xm_advance_bus(route, 1);
         if(ch->instrument != NULL && ch->sample != NULL && ch->sample_position >= 0) {
             jar_xm_next_of_sample(ctx, ch, -1);
             if(!ch->muted && !ch->instrument->muted) {
                 float actual_volume = ch->actual_volume * ch->user_volume;
+                float cl, cr;
                 if (ch->sample->balance) {
                     float pl = 2.f * (1.f - ch->actual_panning), pr = 2.f * ch->actual_panning;
-                    *left  += ch->curr_left * actual_volume * (pl > 1.f ? 1.f : pl);
-                    *right += ch->curr_right * actual_volume * (pr > 1.f ? 1.f : pr);
+                    cl = ch->curr_left * actual_volume * (pl > 1.f ? 1.f : pl);
+                    cr = ch->curr_right * actual_volume * (pr > 1.f ? 1.f : pr);
                 } else {
-                    *left  += ch->curr_left * actual_volume * (1.f - ch->actual_panning);
-                    *right += ch->curr_right * actual_volume * ch->actual_panning;
+                    cl = ch->curr_left * actual_volume * (1.f - ch->actual_panning);
+                    cr = ch->curr_right * actual_volume * ch->actual_panning;
                 }
+                if (route) {
+                    for (int s = 0; s < 3; ++s) {
+                        const float send = route->gain[s].cur;
+                        if (send > 1e-5f) {
+                            ctx->bus_frame[2 * s] += cl * send * ctx->global_volume;
+                            ctx->bus_frame[2 * s + 1] += cr * send * ctx->global_volume;
+                        }
+                    }
+                    const float dry = 1.f - route->gain[3].cur;
+                    cl *= dry; cr *= dry;
+                }
+                *left += cl; *right += cr;
             };
 
             if (mod->ramping) {
@@ -2431,17 +2499,142 @@ static void jar_xm_mixdown(jar_xm_context_t* ctx, float* left, float* right) {
 //    *left = tan(&left + sin(counter));
 //    *right = tan(&right + cos(counter));
 
+    if (ctx->no_clip) return;
     // apply brick wall limiter when audio goes beyond bounderies
     if(*left < -1.0)  {*left = -1.0;}  else if(*left > 1.0)  {*left = 1.0;};
     if(*right < -1.0) {*right = -1.0;} else if(*right > 1.0) {*right = 1.0;};
 };
 
+/* LevinPlayer: the common case of jar_xm_next_of_sample, quicker. Cubic or sinc
+   interpolation, past the ramp-in after a note starts, and not a recording slice. Same
+   results to the bit: the stepping below is jar_xm_next_of_sample's, and it reads the
+   interpolation in the same place (after the step, from where the frame was, so a
+   ping-pong turn is seen the same way); it skips only the linear-interpolation reads
+   that the better interpolation replaces anyway. Returns 0 when this isn't the common
+   case (then the full version runs). */
+static inline int jar_xm_next_fast(jar_xm_context_t* ctx, jar_xm_channel_context_t* ch, int mode) {
+    jar_xm_sample_t* smp = ch->sample;
+    if (smp->length == 0) return 0;
+    if (smp->balance && smp->loop_type == jar_xm_NO_LOOP) return 0;
+    if (ctx->module.ramping && ch->frame_count < jar_xm_SAMPLE_RAMPING_POINTS) return 0;
+    const double pos0 = ch->sample_position;
+    switch (smp->loop_type) {
+    case jar_xm_NO_LOOP:
+        ch->sample_position += ch->step;
+        if (ch->sample_position >= smp->length) ch->sample_position = -1;
+        break;
+    case jar_xm_FORWARD_LOOP:
+        ch->sample_position += ch->step;
+        if (ch->sample_position >= smp->loop_end) ch->sample_position -= smp->loop_length;
+        if (ch->sample_position >= smp->length) ch->sample_position = smp->loop_start;
+        break;
+    case jar_xm_PING_PONG_LOOP:
+        if (ch->ping) {
+            ch->sample_position += ch->step;
+            if (ch->sample_position >= smp->loop_end) {
+                ch->ping = false;
+                ch->sample_position = (smp->loop_end << 1) - ch->sample_position;
+            }
+            if (ch->sample_position >= smp->length) {
+                ch->ping = false;
+                ch->sample_position -= smp->length - 1;
+            }
+        } else {
+            ch->sample_position -= ch->step;
+            if (ch->sample_position <= smp->loop_start) {
+                ch->ping = true;
+                ch->sample_position = (smp->loop_start << 1) - ch->sample_position;
+            }
+            if (ch->sample_position <= .0f) {
+                ch->ping = true;
+                ch->sample_position = .0f;
+            }
+        }
+        break;
+    default:
+        return 0;
+    }
+    const float l = jar_xm_interpolate(ch, smp->data, pos0, mode);
+    ch->curr_left = l;
+    ch->curr_right = smp->stereo ? jar_xm_interpolate(ch, smp->data_r, pos0, mode) : l;
+    return 1;
+}
+
+/* LevinPlayer: n frames within one tick, a channel at a time (jar_xm_mixdown does a
+   frame at a time, every channel). Nothing changes between channels within a tick, and
+   each frame still adds the channels up in the same order, so the result is the same to
+   the bit; it is quicker because each channel's state stays hot through its run. */
+static void jar_xm_mix_block(jar_xm_context_t* ctx, float* out, float* bus, size_t n) {
+    jar_xm_module_t* mod = &(ctx->module);
+    const int fast = mod->linear_interpolation && mod->interpolation >= 2 ? mod->interpolation : 0;
+    for (size_t j = 0; j < 2 * n; ++j) out[j] = 0.f;
+    if (ctx->max_loop_count > 0 && ctx->loop_count > ctx->max_loop_count) return;
+    for (uint8_t i = 0; i < mod->num_channels; ++i) {
+        jar_xm_channel_context_t* ch = ctx->channels + i;
+        jar_xm_bus_route_t* route = bus && i < ctx->bus_route_count ? ctx->bus_routes + i : NULL;
+        for (size_t j = 0; j < n; ++j) {
+            if (route) jar_xm_advance_bus(route, 1);
+            if (ch->instrument == NULL || ch->sample == NULL || ch->sample_position < 0) {
+                if (!route) break;       /* nothing more for this channel in this tick */
+                continue;                /* (its sends still glide) */
+            }
+            if (!(fast && jar_xm_next_fast(ctx, ch, fast))) jar_xm_next_of_sample(ctx, ch, -1);
+            if (!ch->muted && !ch->instrument->muted) {
+                float actual_volume = ch->actual_volume * ch->user_volume;
+                float cl, cr;
+                if (ch->sample->balance) {
+                    float pl = 2.f * (1.f - ch->actual_panning), pr = 2.f * ch->actual_panning;
+                    cl = ch->curr_left * actual_volume * (pl > 1.f ? 1.f : pl);
+                    cr = ch->curr_right * actual_volume * (pr > 1.f ? 1.f : pr);
+                } else {
+                    cl = ch->curr_left * actual_volume * (1.f - ch->actual_panning);
+                    cr = ch->curr_right * actual_volume * ch->actual_panning;
+                }
+                if (route) {
+                    float* frame = bus + 6 * j;
+                    for (int s = 0; s < 3; ++s) {
+                        const float send = route->gain[s].cur;
+                        if (send > 1e-5f) {
+                            frame[2 * s] += cl * send * ctx->global_volume;
+                            frame[2 * s + 1] += cr * send * ctx->global_volume;
+                        }
+                    }
+                    const float dry = 1.f - route->gain[3].cur;
+                    cl *= dry; cr *= dry;
+                }
+                out[2 * j] += cl; out[2 * j + 1] += cr;
+            }
+            if (mod->ramping) {
+                ch->frame_count++;
+                jar_xm_SLIDE_TOWARDS(ch->actual_volume, ch->target_volume, ch->volume_step);
+                jar_xm_SLIDE_TOWARDS(ch->actual_panning, ch->target_panning, ctx->panning_ramp);
+            }
+        }
+    }
+    for (size_t j = 0; j < n; ++j) {
+        float* left = out + 2 * j; float* right = left + 1;
+        if (ctx->global_volume != 1.0f) { *left *= ctx->global_volume; *right *= ctx->global_volume; }
+        if (ctx->no_clip) continue;
+        if(*left < -1.0)  {*left = -1.0;}  else if(*left > 1.0)  {*left = 1.0;};
+        if(*right < -1.0) {*right = -1.0;} else if(*right > 1.0) {*right = 1.0;};
+    }
+}
+
 void jar_xm_generate_samples(jar_xm_context_t* ctx, float* output, size_t numsamples) {
     if(ctx && output) {
         ctx->generated_samples += numsamples;
-        for(size_t i = 0; i < numsamples; i++) {
-            jar_xm_mixdown(ctx, output + (2 * i), output + (2 * i + 1));
-        };
+        size_t i = 0;
+        while (i < numsamples) {
+            /* as jar_xm_mixdown: a tick when the last one is used up, then one frame
+               less to go per frame (counted the same way, so ticks land on the same frame) */
+            if (ctx->remaining_samples_in_tick <= 0) jar_xm_tick(ctx);
+            size_t n = 0;
+            do { ctx->remaining_samples_in_tick--; ++n; }
+            while (i + n < numsamples && ctx->remaining_samples_in_tick > 0);
+            jar_xm_mix_block(ctx, output + 2 * i, ctx->bus_out ? ctx->bus_out + 6 * i : NULL, n);
+            i += n;
+        }
+        if (ctx->bus_out) { ctx->bus_out += 6 * numsamples; ctx->bus_frame = NULL; }
     };
 };
 

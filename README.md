@@ -236,12 +236,28 @@ print(table.concat(player.songs(), ", "), player.current_song())
 
 Each song brings its own groups, start volumes, cues, moods and sections. Switching builds the song from the file already loaded (its patterns with the shared instruments), so no file is read again; the recordings' slices fill the same instruments whichever song plays. The natives are `levinplayer.music_song_count()`, `music_song_metadata(i)`, `music_song()` and `select_song(i)` (songs from 1). An ordinary `.levinaudio` is one song; older players open a project file and play its first song.
 
+### Mix FX
+
+A STÖRM song can carry Mix FX: three effect slots (reverb, delay, chorus, amp…), a master EQ, how much of each channel goes to each slot, and named scenes ("cave", "underwater") holding different settings. LevinPlayer plays them as the editor does (`levinplayer/include/levinmix.h`, with the effects in `levin_mixfx.h`).
+
+Slots 1 and 2 and the EQ are the **room**; slot 3 is the **song's own** effect. The room isn't reset when the music changes: a new song (`play_song`, or another track) keeps the room ringing and in the same scene, brings its own slot 3 and sends, and the old song's slot 3 rings out under it for a few seconds.
+
+```lua
+player.set_scene("cave", { duration = 0.8 })     -- glide the room there (seconds; default: at once)
+print(table.concat(player.scenes(), ", "), player.current_scene())
+player.load_env("/music/cave.levinaudio")        -- another file's room, for whatever song plays
+player.clear_env()                               -- back to the room the song came with
+```
+
+The natives are `levinplayer.fx_scene(name, ms)`, `fx_scenes()`, `fx_current_scene()`, `fx_load_env(resource, ms)` and `fx_clear_env(ms)`. Songs without Mix FX play exactly as before (the effects aren't even set up until a song has them). XM only.
+
 The byte layout is documented in `levinplayer/include/levinaudio.h`. Unknown chunks are skipped, so files with extra data (such as editor project data) still play in this player.
 
 ## Tests
 
 ```sh
 g++ -std=c++11 -I levinplayer/include tests/levinaudio_test.cpp -o /tmp/levinaudio_test && /tmp/levinaudio_test
+g++ -std=c++11 -O2 -w -I levinplayer/include -I levinplayer/include/external tests/levinmix_test.cpp -o /tmp/levinmix_test && /tmp/levinmix_test tests/fixtures/mixfx-project.levinaudio
 lua tests/levinplayer_test.lua
 ```
 

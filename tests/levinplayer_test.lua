@@ -348,5 +348,39 @@ test("songs: an ordinary file is one song; an older native binary has no songs",
 	levinplayer.select_song = saved
 end)
 
+test("Mix FX: scenes by name, in milliseconds to the engine; another file's room", function()
+	local scenes, now, env = { "default", "cave" }, "default", nil
+	levinplayer.fx_scenes = function() return scenes end
+	levinplayer.fx_current_scene = function() return now end
+	levinplayer.fx_scene = function(name, ms) calls[#calls + 1] = { "fx_scene", name, ms }; for _, s in ipairs(scenes) do if s == name then now = name; return true end end; return false end
+	levinplayer.fx_load_env = function(path, ms) calls[#calls + 1] = { "fx_load_env", path, ms }; env = path; return true end
+	levinplayer.fx_clear_env = function(ms) calls[#calls + 1] = { "fx_clear_env", ms }; env = nil end
+	calls = {}
+	eq(table.concat(player.scenes(), ","), "default,cave")
+	eq(player.set_scene("cave", { duration = 0.8 }), true)
+	eq(find_calls("fx_scene")[1][3], 800)
+	eq(player.current_scene(), "cave")
+	eq(player.set_scene("cave"), true)
+	eq(find_calls("fx_scene")[2][3], 0, "a jump by default")
+	local old_print, warned = print, false
+	print = function() warned = true end
+	eq(player.set_scene("moon"), false)
+	print = old_print
+	eq(warned, true)
+	eq(player.load_env("/music/cave.levinaudio"), true)
+	eq(find_calls("fx_load_env")[1][3], 250)
+	eq(env, "/music/cave.levinaudio")
+	player.clear_env({ duration = 1 })
+	eq(find_calls("fx_clear_env")[1][2], 1000)
+	eq(env, nil)
+	-- an older native binary
+	local saved = levinplayer.fx_scene
+	levinplayer.fx_scene = nil
+	print = function() end
+	eq(player.set_scene("cave"), false)
+	print = old_print
+	levinplayer.fx_scene = saved
+end)
+
 print(string.format("%d passed, %d failed", passed, failed))
 if failed > 0 then os.exit(1) end

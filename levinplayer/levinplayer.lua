@@ -851,6 +851,61 @@ function M.play_song(song, options)
 	return true
 end
 
+-- ---- Mix FX: the room (scenes and environments) ----------------------------------------
+-- A song with Mix FX (STÖRM's effect slots) plays through them. Slots 1 and 2 and the EQ are
+-- the room; slot 3 is the song's own effect. The room isn't reset when the music changes: a
+-- new song (play_song, or another track) brings its own slot 3 and sends, and the old song's
+-- slot 3 rings out under it.
+--   player.set_scene("cave", { duration = 0.8 })   -- glide the room to the song's "cave"
+--   player.scenes()                                -- { "default", "cave", ... }
+--   player.current_scene()                         -- "cave"
+--   player.load_env("/music/cave.levinaudio")      -- another file's room, whatever song plays
+--   player.clear_env()                             -- back to the room the song came with
+-- duration in seconds (default: a jump for scenes, a quarter second for rooms).
+local function fx_needed(what)
+	if native.fx_scene then
+		return true
+	end
+	print("levinplayer: " .. what .. " needs a LevinPlayer with Mix FX (1.5; update the extension).")
+	return false
+end
+
+function M.set_scene(name, options)
+	options = options or {}
+	if not fx_needed("set_scene") then
+		return false
+	end
+	if native.fx_scene(name, (options.duration or 0) * 1000) then
+		return true
+	end
+	local names = native.fx_scenes()
+	print("levinplayer: no Mix FX scene called " .. tostring(name) .. (#names > 0 and (" (there are: " .. table.concat(names, ", ") .. ")") or " (this music has no Mix FX)") .. ".")
+	return false
+end
+
+function M.scenes()
+	return native.fx_scenes and native.fx_scenes() or {}
+end
+
+function M.current_scene()
+	return native.fx_current_scene and native.fx_current_scene() or nil
+end
+
+function M.load_env(path, options)
+	options = options or {}
+	if not fx_needed("load_env") then
+		return false
+	end
+	return native.fx_load_env(path, (options.duration or 0.25) * 1000)
+end
+
+function M.clear_env(options)
+	options = options or {}
+	if fx_needed("clear_env") then
+		native.fx_clear_env((options.duration or 0.25) * 1000)
+	end
+end
+
 -- ---- sections ---------------------------------------------------------------------
 -- A section is a named stretch of the song's order list that loops on its own until the
 -- game moves on (the file's "sections" metadata: { name, from, to, next }, orders from 0).

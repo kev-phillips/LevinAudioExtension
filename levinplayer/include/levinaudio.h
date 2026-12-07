@@ -31,6 +31,8 @@
 //           own (its META, and an XM with patterns and no instruments). The XM chunk above is
 //           the first song, holding every instrument the project's songs share. Up to 64.
 //           A song is played as its patterns with those instruments: levinaudio_join_xm.
+//   "BUSS"  Mix FX (LevinPlayer 1.5): effect slots, master EQ, each channel's sends and named
+//           scenes, as STÖRM writes them (web/mixfx.js writeBuss). Played by levinmix.h.
 //   other   ignored (e.g. "EDIT" holds editor project data)
 //
 // This header has no Defold or raylib dependencies so it can be unit tested
@@ -59,6 +61,8 @@ typedef struct LevinAudioFile
     const unsigned char *song[LEVINAUDIO_MAX_SONGS];   // the project's other songs (SONG chunks)
     uint32_t song_size[LEVINAUDIO_MAX_SONGS];
     uint16_t song_count;
+    const unsigned char *buss;        // Mix FX (BUSS), or 0
+    uint32_t buss_size;
 } LevinAudioFile;
 
 static inline uint32_t levinaudio_read_u32(const unsigned char *p)
@@ -133,6 +137,11 @@ static inline int levinaudio_parse(const unsigned char *data, uint32_t size, Lev
                 out->song_size[out->song_count] = chunk_size;
                 out->song_count++;
             }
+        }
+        else if (memcmp(id, "BUSS", 4) == 0)
+        {
+            out->buss = body;
+            out->buss_size = chunk_size;
         }
         // Unknown chunks (EDIT, future additions) are skipped.
 

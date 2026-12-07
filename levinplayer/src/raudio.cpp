@@ -290,6 +290,7 @@ typedef struct tagBITMAPINFOHEADER {
 
     #define JAR_XM_IMPLEMENTATION
     #include "external/jar_xm.h"        // XM loading functions
+    #include "levinmix.h"               // LevinPlayer: STÖRM's Mix FX over the XM's sends
 
     #if defined(_MSC_VER)
         #pragma warning(pop)        // Disable MSVC warning suppression
@@ -1946,6 +1947,48 @@ void SeekMusicStream(Music music, float position)
 }
 
 // Update (re-fill) music buffers if data already processed
+// ---- LevinPlayer: Mix FX (levinmix.h) ---------------------------------------------------
+#if defined(SUPPORT_FILEFORMAT_XM)
+static LevinMix levinMix = { };
+static bool levinMixInit = false;
+static LevinMix *LevinMixState(void) { if (!levinMixInit) { levinmix_init(&levinMix); levinMixInit = true; } return &levinMix; }
+static int LevinMixRate(void) { return levinMix.ok ? levinMix.rate : (AUDIO.System.device.sampleRate ? (int)AUDIO.System.device.sampleRate : 48000); }
+void LevinMixSong(const unsigned char *buss, unsigned int size, int sampleRate, float glideMs)
+{
+    LevinMix *m = LevinMixState();
+    AudioLock(); levinmix_song(m, buss, size, sampleRate > 0 ? sampleRate : LevinMixRate(), glideMs); AudioUnlock();
+}
+void LevinMixSetEnv(const unsigned char *buss, unsigned int size, float glideMs)
+{
+    LevinMix *m = LevinMixState();
+    AudioLock(); levinmix_set_env(m, buss, size, LevinMixRate(), glideMs); AudioUnlock();
+}
+int LevinMixScene(const char *name, float ms)
+{
+    LevinMix *m = LevinMixState();
+    const int i = levinmix_find_scene(m, name);
+    if (i < 0) return 0;
+    AudioLock(); levinmix_scene(m, i, ms); AudioUnlock();
+    return 1;
+}
+int LevinMixSceneCount(void) { return levinMixInit && levinMix.ok ? levinMix.now.scene_count : 0; }
+const char *LevinMixSceneName(int i) { return i >= 0 && i < LevinMixSceneCount() ? levinMix.now.scene[i].name : NULL; }
+int LevinMixCurrentScene(void) { return LevinMixSceneCount() ? levinMix.scene : -1; }
+int LevinMixHasOwnEnv(void) { return levinMixInit && levinMix.own_env; }
+void LevinMixRowsPerBar(int rows) { LevinMixState()->rows_per_bar = rows > 0 && rows < 1024 ? rows : 0; }
+void LevinMixFree(void) { if (levinMixInit) { levinmix_free(&levinMix); levinmix_init(&levinMix); } }
+#else
+void LevinMixSong(const unsigned char *, unsigned int, int, float) {}
+void LevinMixSetEnv(const unsigned char *, unsigned int, float) {}
+int LevinMixScene(const char *, float) { return 0; }
+int LevinMixSceneCount(void) { return 0; }
+const char *LevinMixSceneName(int) { return NULL; }
+int LevinMixCurrentScene(void) { return -1; }
+int LevinMixHasOwnEnv(void) { return 0; }
+void LevinMixRowsPerBar(int) {}
+void LevinMixFree(void) {}
+#endif
+
 void UpdateMusicStream(Music music)
 {
     if (music.stream.buffer == NULL) return;
@@ -2085,7 +2128,8 @@ void UpdateMusicStream(Music music)
                     if (chunkFrames > 256) chunkFrames = 256;
 
                     void *chunkBuffer = (char *)AUDIO.System.pcmBuffer + framesGenerated*frameSize;
-                    if (AUDIO_DEVICE_FORMAT == ma_format_f32) jar_xm_generate_samples((jar_xm_context_t *)music.ctxData, (float *)chunkBuffer, chunkFrames);
+                    if (AUDIO_DEVICE_FORMAT == ma_format_f32 && levinmix_active(&levinMix)) levinmix_render(&levinMix, (jar_xm_context_t *)music.ctxData, (float *)chunkBuffer, (int)chunkFrames);
+                    else if (AUDIO_DEVICE_FORMAT == ma_format_f32) jar_xm_generate_samples((jar_xm_context_t *)music.ctxData, (float *)chunkBuffer, chunkFrames);
                     else if (AUDIO_DEVICE_FORMAT == ma_format_s16) jar_xm_generate_samples_16bit((jar_xm_context_t *)music.ctxData, (short *)chunkBuffer, chunkFrames);
                     else if (AUDIO_DEVICE_FORMAT == ma_format_u8) jar_xm_generate_samples_8bit((jar_xm_context_t *)music.ctxData, (char *)chunkBuffer, chunkFrames);
 

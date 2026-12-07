@@ -228,6 +228,19 @@ void UnloadMusicStream(Music music);                            // Unload music 
 void PlayMusicStream(Music music);                              // Start music playing
 bool IsMusicStreamPlaying(Music music);                         // Check if music is playing
 void UpdateMusicStream(Music music);                            // Updates buffers for music streaming
+
+// LevinPlayer: STÖRM's Mix FX (include/levinmix.h) for XM songs. The effects are kept across
+// songs: a new song's BUSS chunk (0: none) brings its own slot 3 and sends; the room (slots 1,
+// 2, EQ, scenes) stays unless the new song's is different, then it glides there.
+void LevinMixSong(const unsigned char *buss, unsigned int size, int sampleRate, float glideMs);
+void LevinMixSetEnv(const unsigned char *buss, unsigned int size, float glideMs);   // 0: the song's own room
+int LevinMixScene(const char *name, float ms);                   // glide to a scene; 0 if there's none of that name
+int LevinMixSceneCount(void);
+const char *LevinMixSceneName(int index);                         // from 0
+int LevinMixCurrentScene(void);                                   // from 0, or -1
+int LevinMixHasOwnEnv(void);
+void LevinMixRowsPerBar(int rows);                                 // the song's bar, for effects synced to "1 bar"
+void LevinMixFree(void);
 void StopMusicStream(Music music);                              // Stop music playing
 void PauseMusicStream(Music music);                             // Pause music playing
 void ResumeMusicStream(Music music);                            // Resume playing paused music
