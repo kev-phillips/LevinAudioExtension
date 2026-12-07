@@ -126,14 +126,26 @@ int main(int argc, char **argv)
     CHECK(!same_room || room_before == 0 || peak(mix.fx.slot[0].mem, mix.fx.slot[0].mem_len) == room_before, "the room isn't reset (its tail is still there)");
     CHECK(mix.scene == sc, "still in the same scene (%d)", mix.scene);
     if (song_type != MIXFX_OFF && song_type != b2.types[2])
-    {
-        CHECK(mix.fx.ghost.type == song_type, "song 1's slot 3 rings out (%d)", mix.fx.ghost.type);
-        render(&mix, xm, 4);
-        CHECK(mix.fx.ghost.type == song_type, "still ringing at 4 s");
-        render(&mix, xm, 5);
-        CHECK(mix.fx.ghost.type == MIXFX_OFF, "gone after %d s", MIXFX_GHOST_SECONDS);
-    }
+        CHECK(mix.fx.ghost_tail == 0 || mix.fx.ghost.type == song_type, "a ghost is song 1's slot 3");
     CHECK(render(&mix, xm, 2) > 0.01f, "song 2 plays");
+
+    // song 2's echo, fed, then back to song 1: the echo rings out under it, then it's gone
+    if (b2.types[2] == MIXFX_DELAY || b2.types[2] == MIXFX_REVERB || b2.types[2] == MIXFX_NEBULOUS)
+    {
+        for (int ch = 0; ch < 8; ++ch) levinmix__gain(&mix, ch, 2, 0.8f, 0);
+        render(&mix, xm, 2);
+        jar_xm_free_context(xm);
+        xm = load_xm(pack.module, pack.module_size, rate);
+        levinmix_song(&mix, pack.buss, pack.buss_size, rate, 250);
+        CHECK(mix.fx.ghost.type == b2.types[2] && mix.fx.ghost_tail > 0, "song 2's echo rings out (%d, %d frames)", mix.fx.ghost.type, mix.fx.ghost_tail);
+        CHECK(mix.fx.slot[2].type == song_type, "song 1's own slot 3 is back");
+        render(&mix, xm, 1);
+        CHECK(mix.fx.ghost_tail > 0, "still ringing at 1 s");
+        render(&mix, xm, 14);
+        CHECK(mix.fx.ghost_tail == 0, "gone");
+        levinmix_song(&mix, song2.buss, song2.buss_size, rate, 250);
+        CHECK(mix.fx.ghost_tail == 0, "a song 3 that got no sound leaves no ghost");
+    }
 
     // ---- a room from elsewhere: its scenes, the song's slot 3 ----
     LevinBuss other = b;

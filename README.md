@@ -240,7 +240,7 @@ Each song brings its own groups, start volumes, cues, moods and sections. Switch
 
 A STÖRM song can carry Mix FX: three effect slots (reverb, delay, chorus, amp…), a master EQ, how much of each channel goes to each slot, and named scenes ("cave", "underwater") holding different settings. LevinPlayer plays them as the editor does (`levinplayer/include/levinmix.h`, with the effects in `levin_mixfx.h`).
 
-Slots 1 and 2 and the EQ are the **room**; slot 3 is the **song's own** effect. The room isn't reset when the music changes: a new song (`play_song`, or another track) keeps the room ringing and in the same scene, brings its own slot 3 and sends, and the old song's slot 3 rings out under it for a few seconds.
+Slots 1 and 2 and the EQ are the **room**; slot 3 is the **song's own** effect. The room isn't reset when the music changes: a new song (`play_song`, or another track) keeps the room ringing and in the same scene, brings its own slot 3 and sends, and the old song's slot 3 tail (reverb or echo) rings out under it.
 
 ```lua
 player.set_scene("cave", { duration = 0.8 })     -- glide the room there (seconds; default: at once)

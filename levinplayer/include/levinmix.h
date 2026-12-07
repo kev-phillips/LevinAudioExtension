@@ -10,7 +10,8 @@
 // Slots 1 and 2 and the EQ are the Environment: the room. Slot 3 is the Song's own effect.
 // When the music changes (another song of the project, another file) the room isn't reset:
 // its effects keep ringing and glide to the new settings, in the same scene. The new song
-// brings its own slot 3; the old one's effect rings out on its own (mixfx_ghost) under it.
+// brings its own slot 3; the old one's tail (a reverb's or an echo's) rings out under it
+// (mixfx_begin_song: the same ghost the STÖRM editor and app use).
 // An environment can also come from another file (levinmix_set_env): a cave's room for
 // whatever song plays there.
 //
@@ -227,7 +228,7 @@ static inline void levinmix__apply(LevinMix *m, float ms)
         const int t = m->now.types[s];
         if (m->fx.slot[s].type != t)
         {
-            if (s == MIXFX_SLOTS - 1 && m->fx.slot[s].type != MIXFX_OFF) mixfx_ghost(&m->fx, s);
+            if (s == MIXFX_SLOTS - 1) mixfx_begin_song(&m->fx);   // the old one's tail rings out
             mixfx_set_type(&m->fx, s, t);
             for (int k = 0; k < MIXFX_PARAMS; ++k) mixfx_set(&m->fx, s, k, m->now.scene[0].p[s][k], 0);
         }

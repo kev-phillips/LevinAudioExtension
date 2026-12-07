@@ -9,8 +9,6 @@
 //   mixfx_set(&fx, MIXFX_EQ, MIXFX_HIGHCUT, 0.2f, 50);
 //   // per frame block: dry is interleaved L/R, bus is 3 interleaved stereo sends (6 per frame)
 //   mixfx_process(&fx, dry, bus, frames);            // dry becomes the final mix (clipped to ±1)
-//   mixfx_ghost(&fx, 2);                             // slot 2's effect rings out on its own (a
-//                                                    // song change), and slot 2 is free again
 //
 // Every parameter is 0..1; the effect maps it to its own units (see the table in each
 // effect). Changes glide over the time given, so a game can move from "outside" to "cave".
@@ -54,13 +52,15 @@ typedef struct {
     int rate;
     float inv_rate;
     MixFxSlot slot[MIXFX_SLOTS];
+    MixFxSlot ghost;
+    int song_tail, ghost_tail;
+    float ghost_beat_s, ghost_quarters;
+    int ghost_beats_per_bar;
     MixFxParam eq[4];
     float hp1[2], hp2[2], lp1[2], lp2[2];   // SVF states: [L, R]
     float hg, hk, ha, lg, lk, la;           // their coefficients
     int coef_wait;
     int tail;                        // frames of sound still ringing out after the last input
-    MixFxSlot ghost;                 // an effect let go of (mixfx_ghost): no input, ringing out
-    int ghost_left;                  // frames until the ghost is gone (it fades over the last)
     float beat_s;                    // the song's beat in seconds now (0: not known), for synced slots
     int beats_per_bar;
     float quarters_per_beat;
@@ -131,8 +131,12 @@ static inline void mixfx_bypass(MixFx *fx, int s, int on)
 static inline void mixfx_set_sync(MixFx *fx, int s, int on) { if (s >= 0 && s < MIXFX_SLOTS) fx->slot[s].sync = on != 0; }
 static inline void mixfx_set_beat(MixFx *fx, float seconds) { if (seconds > 0.01f && seconds < 10.f) fx->beat_s = seconds; }
 
-static inline void mixfx__clear(MixFxSlot *sl, int type)
+static inline void mixfx_set_type(MixFx *fx, int s, int type)
 {
+    if (s < 0 || s >= MIXFX_SLOTS) return;
+    if (type < 0 || type >= MIXFX_TYPES) type = MIXFX_OFF;
+    MixFxSlot *sl = &fx->slot[s];
+    if (sl->type == type) return;
     sl->type = type;
     if (sl->mem) memset(sl->mem, 0, sizeof(float) * (size_t)sl->mem_len);
     memset(sl->lp, 0, sizeof sl->lp); memset(sl->ap_state, 0, sizeof sl->ap_state);
@@ -140,29 +144,6 @@ static inline void mixfx__clear(MixFxSlot *sl, int type)
     sl->lfo_target = -1; sl->lfo_phase = 0.25f; sl->lfo_value = 0.f;
     mixfx__jump(&sl->lfo_depth, 0.f);
     for (int i = 0; i < MIXFX_PARAMS; ++i) mixfx__jump(&sl->p[i], mixfx_defaults[type][i]);
-}
-static inline void mixfx_set_type(MixFx *fx, int s, int type)
-{
-    if (s < 0 || s >= MIXFX_SLOTS) return;
-    if (type < 0 || type >= MIXFX_TYPES) type = MIXFX_OFF;
-    if (fx->slot[s].type == type) return;
-    mixfx__clear(&fx->slot[s], type);
-}
-// A slot's effect, let go: it rings out on its own (no new input, its own knobs, a fade over
-// its last second) while the slot is free for another. LevinPlayer: the song's slot when the
-// song changes, so the old song's echo finishes under the new song. A ghost already ringing
-// is cut short for it.
-#define MIXFX_GHOST_SECONDS 8
-static inline void mixfx_ghost(MixFx *fx, int s)
-{
-    if (s < 0 || s >= MIXFX_SLOTS || !fx->ghost.mem) return;
-    MixFxSlot free_slot = fx->ghost;            // the ghost's memory becomes the slot's
-    fx->ghost = fx->slot[s];
-    fx->slot[s] = free_slot;
-    mixfx__clear(&fx->slot[s], MIXFX_OFF);
-    fx->slot[s].sync = 0;
-    mixfx__jump(&fx->slot[s].wet, 1.f);
-    fx->ghost_left = fx->ghost.type == MIXFX_OFF ? 0 : MIXFX_GHOST_SECONDS * fx->rate;
 }
 
 static inline void mixfx_set_lfo(MixFx *fx, int s, int target, float rate, float depth)
@@ -213,13 +194,13 @@ static inline float mixfx_get(const MixFx *fx, int s, int param)
 
 static inline void mixfx_reset(MixFx *fx)
 {
-    for (int s = 0; s < MIXFX_SLOTS; ++s) { mixfx__clear(&fx->slot[s], MIXFX_OFF); fx->slot[s].sync = 0; mixfx__jump(&fx->slot[s].wet, 1.f); }
-    mixfx__clear(&fx->ghost, MIXFX_OFF); fx->ghost_left = 0;
+    for (int s = 0; s < MIXFX_SLOTS; ++s) { fx->slot[s].type = -1; mixfx_set_type(fx, s, MIXFX_OFF); fx->slot[s].sync = 0; mixfx__jump(&fx->slot[s].wet, 1.f); }
     mixfx__jump(&fx->eq[MIXFX_LOWCUT], 0); mixfx__jump(&fx->eq[MIXFX_HIGHCUT], 1);
     mixfx__jump(&fx->eq[MIXFX_RESO], 0); mixfx__jump(&fx->eq[MIXFX_GAIN], 1);
     memset(fx->hp1, 0, sizeof fx->hp1); memset(fx->hp2, 0, sizeof fx->hp2);
     memset(fx->lp1, 0, sizeof fx->lp1); memset(fx->lp2, 0, sizeof fx->lp2);
     fx->coef_wait = 0; fx->tail = 0;
+    fx->song_tail = fx->ghost_tail = 0;
 }
 
 // Each slot gets 2.2 s of stereo memory: the delay's longest time, or the reverb's lines.
@@ -236,8 +217,6 @@ static inline int mixfx_init(MixFx *fx, int rate)
         fx->slot[s].mem = (float *)calloc((size_t)fx->slot[s].mem_len, sizeof(float));
         if (!fx->slot[s].mem) return 0;
     }
-    fx->ghost.mem_len = fx->slot[0].mem_len;
-    fx->ghost.mem = (float *)calloc((size_t)fx->ghost.mem_len, sizeof(float));   // (none: no ghosts)
     mixfx_reset(fx);
     return 1;
 }
@@ -247,17 +226,41 @@ static inline void mixfx_free(MixFx *fx)
     free(fx->ghost.mem); fx->ghost.mem = NULL;
 }
 
+// Called while the host has suspended rendering. Reuse a spare buffer so the
+// outgoing song effect can drain without copying its delay lines.
+static inline void mixfx_begin_song(MixFx *fx)
+{
+    MixFxSlot *song = &fx->slot[MIXFX_SLOTS - 1];
+    if (fx->song_tail > 0 && song->wet.target > 0.f &&
+        (song->type == MIXFX_REVERB || song->type == MIXFX_DELAY || song->type == MIXFX_NEBULOUS))
+    {
+        float *spare = fx->ghost.mem;
+        if (!spare) spare = (float *)calloc((size_t)song->mem_len, sizeof(float));
+        if (spare)
+        {
+            fx->ghost = *song;
+            fx->ghost_tail = fx->song_tail;
+            fx->ghost_beat_s = fx->beat_s;
+            fx->ghost_quarters = fx->quarters_per_beat;
+            fx->ghost_beats_per_bar = fx->beats_per_bar;
+            song->mem = spare;
+        }
+    }
+    mixfx_set_type(fx, MIXFX_SLOTS - 1, MIXFX_OFF);
+    fx->song_tail = 0;
+    for (int s = 0; s < MIXFX_SLOTS; ++s) mixfx_bypass(fx, s, 0);
+}
+
 // Is anything on (an effect, or the EQ away from flat)? If not, mixfx_process is a clip.
 static inline int mixfx_active(const MixFx *fx)
 {
     for (int s = 0; s < MIXFX_SLOTS; ++s) if (fx->slot[s].type != MIXFX_OFF) return 1;
-    if (fx->ghost.type != MIXFX_OFF) return 1;
     return fx->eq[MIXFX_LOWCUT].cur > 0.001f || fx->eq[MIXFX_HIGHCUT].cur < 0.999f
         || fx->eq[MIXFX_GAIN].cur != 1.f || fx->eq[MIXFX_LOWCUT].left || fx->eq[MIXFX_HIGHCUT].left
         || fx->eq[MIXFX_RESO].left || fx->eq[MIXFX_GAIN].left;
 }
 // Still ringing (a reverb or delay tail) after the input has stopped?
-static inline int mixfx_ringing(const MixFx *fx) { return fx->tail > 0; }
+static inline int mixfx_ringing(const MixFx *fx) { return fx->tail > 0 || fx->ghost_tail > 0; }
 
 // ---- the effects -----------------------------------------------------------------------
 
@@ -666,37 +669,26 @@ static inline float mixfx__clip(float x) { return x > 1.f ? 1.f : x < -1.f ? -1.
 
 // ---- process ------------------------------------------------------------------------------
 
-// One slot, one frame: its return (level and A/B applied).
-static inline void mixfx__run(MixFx *fx, MixFxSlot *sl, float key, float il, float ir, float *pl, float *pr)
-{
-    mixfx__lfo_next(sl);
-    float ol = 0, or_ = 0;
-    switch (sl->type)
-    {
-    case MIXFX_REVERB: mixfx__reverb(fx, sl, il, ir, &ol, &or_); break;
-    case MIXFX_DELAY: mixfx__delay(fx, sl, il, ir, &ol, &or_); break;
-    case MIXFX_NEBULOUS: mixfx__nebulous(fx, sl, il, ir, &ol, &or_); break;
-    case MIXFX_CHORUS: mixfx__mod(fx, sl, il, ir, &ol, &or_, 0); break;
-    case MIXFX_FLANGER: mixfx__mod(fx, sl, il, ir, &ol, &or_, 1); break;
-    case MIXFX_GNARLY: mixfx__gnarly(fx, sl, il, ir, &ol, &or_); break;
-    case MIXFX_AMP: mixfx__amp(fx, sl, il, ir, &ol, &or_); break;
-    case MIXFX_UNDERTOW: mixfx__undertow(fx, sl, key, il, ir, &ol, &or_); break;
-    }
-    const float lv = mixfx__param(sl, MIXFX_LEVEL) * mixfx__next(&sl->wet);
-    *pl = ol * lv; *pr = or_ * lv;
-}
-
 // dry: frames × 2 (interleaved), in and out. bus: frames × 6, the three sends; read, then
 // left as it was (the caller clears it). Either may hold anything; the result is clipped.
 static inline void mixfx_process(MixFx *fx, float *dry, const float *bus, int frames)
 {
-    if (!mixfx_active(fx))
+    if (!mixfx_active(fx) && fx->ghost_tail == 0)
     {
         for (int i = 0; i < 2 * frames; ++i) dry[i] = mixfx__clip(dry[i]);
         fx->tail = 0;
         return;
     }
     unsigned input_slots = 0;
+    MixFx ghost_clock;
+    if (fx->ghost_tail > 0)
+    {
+        ghost_clock.rate = fx->rate;
+        ghost_clock.inv_rate = fx->inv_rate;
+        ghost_clock.beat_s = fx->ghost_beat_s;
+        ghost_clock.quarters_per_beat = fx->ghost_quarters;
+        ghost_clock.beats_per_bar = fx->ghost_beats_per_bar;
+    }
     for (int f = 0; f < frames; ++f)
     {
         float l = dry[2 * f], r = dry[2 * f + 1];
@@ -706,15 +698,39 @@ static inline void mixfx_process(MixFx *fx, float *dry, const float *bus, int fr
             if (sl->type == MIXFX_OFF) continue;
             float il = bus ? bus[6 * f + 2 * s] : 0.f, ir = bus ? bus[6 * f + 2 * s + 1] : 0.f;
             if (il != 0.f || ir != 0.f) input_slots |= 1u << s;
-            float ol, or_;
-            mixfx__run(fx, sl, fmaxf(fabsf(dry[2 * f]), fabsf(dry[2 * f + 1])), il, ir, &ol, &or_);
-            l += ol; r += or_;
+            mixfx__lfo_next(sl);
+            float ol = 0, or_ = 0;
+            switch (sl->type)
+            {
+            case MIXFX_REVERB: mixfx__reverb(fx, sl, il, ir, &ol, &or_); break;
+            case MIXFX_DELAY: mixfx__delay(fx, sl, il, ir, &ol, &or_); break;
+            case MIXFX_NEBULOUS: mixfx__nebulous(fx, sl, il, ir, &ol, &or_); break;
+            case MIXFX_CHORUS: mixfx__mod(fx, sl, il, ir, &ol, &or_, 0); break;
+            case MIXFX_FLANGER: mixfx__mod(fx, sl, il, ir, &ol, &or_, 1); break;
+            case MIXFX_GNARLY: mixfx__gnarly(fx, sl, il, ir, &ol, &or_); break;
+            case MIXFX_AMP: mixfx__amp(fx, sl, il, ir, &ol, &or_); break;
+            case MIXFX_UNDERTOW:
+                mixfx__undertow(fx, sl, fmaxf(fabsf(dry[2 * f]), fabsf(dry[2 * f + 1])), il, ir, &ol, &or_);
+                break;
+            }
+            const float lv = mixfx__param(sl, MIXFX_LEVEL) * mixfx__next(&sl->wet);
+            l += ol * lv; r += or_ * lv;
         }
-        if (fx->ghost.type != MIXFX_OFF)
+        if (fx->ghost_tail > 0)
         {
-            float ol, or_;
-            mixfx__run(fx, &fx->ghost, fmaxf(fabsf(dry[2 * f]), fabsf(dry[2 * f + 1])), 0.f, 0.f, &ol, &or_);
-            l += ol; r += or_;
+            MixFxSlot *sl = &fx->ghost;
+            float ol = 0.f, or_ = 0.f;
+            mixfx__lfo_next(sl);
+            switch (sl->type)
+            {
+            case MIXFX_REVERB: mixfx__reverb(&ghost_clock, sl, 0.f, 0.f, &ol, &or_); break;
+            case MIXFX_DELAY: mixfx__delay(&ghost_clock, sl, 0.f, 0.f, &ol, &or_); break;
+            case MIXFX_NEBULOUS: mixfx__nebulous(&ghost_clock, sl, 0.f, 0.f, &ol, &or_); break;
+            }
+            const float fade = fminf(1.f, (float)fx->ghost_tail * fx->inv_rate * 20.f);
+            const float lv = mixfx__param(sl, MIXFX_LEVEL) * mixfx__next(&sl->wet) * fade;
+            l += ol * lv; r += or_ * lv;
+            fx->ghost_tail--;
         }
         // master EQ: coefficients follow a glide every 16 frames
         const int eq_moving = fx->eq[0].left || fx->eq[1].left || fx->eq[2].left;
@@ -734,18 +750,12 @@ static inline void mixfx_process(MixFx *fx, float *dry, const float *bus, int fr
         const float g = fx->eq[MIXFX_GAIN].cur;
         dry[2 * f] = mixfx__clip(l * g); dry[2 * f + 1] = mixfx__clip(r * g);
     }
-    // the ghost: fades over its last second, then it's gone
-    if (fx->ghost.type != MIXFX_OFF)
-    {
-        fx->ghost_left -= frames;
-        if (fx->ghost_left <= 0) { mixfx__clear(&fx->ghost, MIXFX_OFF); fx->ghost_left = 0; }
-        else if (fx->ghost_left <= fx->rate && !fx->ghost.wet.left && fx->ghost.wet.target > 0.f)
-            mixfx__glide(&fx->ghost.wet, 0.f, fx->ghost_left);
-    }
     // Give the longer magnetic repeats time to ring even after the transport stops.
     fx->tail = fx->tail > frames ? fx->tail - frames : 0;
-    if (fx->tail < fx->ghost_left) fx->tail = fx->ghost_left;
+    fx->song_tail = fx->song_tail > frames ? fx->song_tail - frames : 0;
     if (input_slots && fx->tail < 3 * fx->rate) fx->tail = 3 * fx->rate;
+    if ((input_slots & (1u << (MIXFX_SLOTS - 1))) && fx->song_tail < 3 * fx->rate)
+        fx->song_tail = 3 * fx->rate;
     for (int s = 0; s < MIXFX_SLOTS; ++s)
     {
         const MixFxSlot *sl = &fx->slot[s];
@@ -754,6 +764,7 @@ static inline void mixfx_process(MixFx *fx, float *dry, const float *bus, int fr
             if (sl->lfo_target == 3) magnets += (1.f - magnets) * sl->lfo_depth.target;
             const int tail = (int)fminf(12.f * fx->rate, sl->dtime * (1.6f + 7.5f * magnets));
             if (fx->tail < tail) fx->tail = tail;
+            if (s == MIXFX_SLOTS - 1 && fx->song_tail < tail) fx->song_tail = tail;
         }
     }
 }
