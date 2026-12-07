@@ -39,7 +39,7 @@ typedef struct
     float eq[4];
     int channels;                                 // routes given (the rest: no sends, dry)
     float route[LEVINMIX_CHANNELS][4];            // three sends, then the dry level
-} LevinMixScene;
+} LevinMixSceneData;
 
 typedef struct
 {
@@ -49,7 +49,7 @@ typedef struct
     int lfo_target[MIXFX_SLOTS];                  // -1: none
     float lfo_rate[MIXFX_SLOTS], lfo_depth[MIXFX_SLOTS];
     int scene_count;
-    LevinMixScene scene[LEVINMIX_MAX_SCENES];
+    LevinMixSceneData scene[LEVINMIX_MAX_SCENES];
 } LevinBuss;
 
 typedef struct
@@ -90,7 +90,7 @@ static inline int levinmix_parse(const unsigned char *b, uint32_t size, LevinBus
         NEED(1);
         const int len = b[o++];
         NEED(len + 19 * 4);
-        LevinMixScene tmp, *sc = kept < LEVINMIX_MAX_SCENES ? &out->scene[kept] : &tmp;
+        LevinMixSceneData tmp, *sc = kept < LEVINMIX_MAX_SCENES ? &out->scene[kept] : &tmp;
         memset(sc, 0, sizeof *sc);
         const int keep = len < LEVINMIX_NAME - 1 ? len : LEVINMIX_NAME - 1;
         memcpy(sc->name, b + o, (size_t)keep); o += (uint32_t)len;
@@ -114,7 +114,7 @@ static inline int levinmix_parse(const unsigned char *b, uint32_t size, LevinBus
     if (size - o >= 4 && memcmp(b + o, "RTE1", 4) == 0)
     {
         o += 4;
-        for (int i = 1; i < n; ++i) { LevinMixScene tmp, *sc = i < kept ? &out->scene[i] : &tmp; TABLE(sc); }
+        for (int i = 1; i < n; ++i) { LevinMixSceneData tmp, *sc = i < kept ? &out->scene[i] : &tmp; TABLE(sc); }
     }
     else
         for (int i = 1; i < kept; ++i) { out->scene[i].channels = out->scene[0].channels; memcpy(out->scene[i].route, out->scene[0].route, sizeof out->scene[0].route); }
@@ -158,10 +158,10 @@ static inline void levinmix__join(const LevinBuss *env, const LevinBuss *song, L
     out->lfo_depth[song_slot] = song->lfo_depth[song_slot];
     for (int i = 0; i < out->scene_count; ++i)
     {
-        LevinMixScene *sc = &out->scene[i];
+        LevinMixSceneData *sc = &out->scene[i];
         int from = levinmix__scene_named(song, sc->name);
         if (from < 0) from = env->scene_count == song->scene_count ? i : 0;   // renamed; or the song's default
-        const LevinMixScene *ss = &song->scene[from < song->scene_count ? from : 0];
+        const LevinMixSceneData *ss = &song->scene[from < song->scene_count ? from : 0];
         memcpy(sc->p[song_slot], song->scene[0].p[song_slot], sizeof sc->p[song_slot]);   // not moved by scenes
         sc->channels = ss->channels;
         memcpy(sc->route, ss->route, sizeof sc->route);
@@ -201,7 +201,7 @@ static inline void levinmix_scene(LevinMix *m, int i, float ms)
 {
     if (!m->ok || i < 0 || i >= m->now.scene_count) return;
     m->scene = i;
-    const LevinMixScene *sc = &m->now.scene[i];
+    const LevinMixSceneData *sc = &m->now.scene[i];
     for (int s = 0; s < MIXFX_SLOTS; ++s)
         for (int k = 0; k < MIXFX_PARAMS; ++k) mixfx_set(&m->fx, s, k, sc->p[s][k], ms);
     for (int k = 0; k < 4; ++k) mixfx_set(&m->fx, MIXFX_EQ, k, sc->eq[k], ms);

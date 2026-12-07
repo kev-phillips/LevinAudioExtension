@@ -290,6 +290,10 @@ typedef struct tagBITMAPINFOHEADER {
 
     #define JAR_XM_IMPLEMENTATION
     #include "external/jar_xm.h"        // XM loading functions
+    // stb_vorbis.c leaves single-letter macros (L, C, R) defined; the effects use L and R as names
+    #undef L
+    #undef C
+    #undef R
     #include "levinmix.h"               // LevinPlayer: STÖRM's Mix FX over the XM's sends
 
     #if defined(_MSC_VER)
