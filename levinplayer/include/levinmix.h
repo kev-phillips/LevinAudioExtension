@@ -44,7 +44,7 @@ typedef struct
 typedef struct
 {
     int types[MIXFX_SLOTS];
-    int sync[MIXFX_SLOTS];
+    int sync[MIXFX_SLOTS];                        // 0 free, 1 beat sync (time-based), 2 the amp's guitar input
     int rpb;                                      // rows per beat, for synced slots
     int lfo_target[MIXFX_SLOTS];                  // -1: none
     float lfo_rate[MIXFX_SLOTS], lfo_depth[MIXFX_SLOTS];
@@ -124,7 +124,7 @@ static inline int levinmix_parse(const unsigned char *b, uint32_t size, LevinBus
     {
         o += 4; NEED(4);
         out->rpb = b[o] ? b[o] : 4; o++;
-        for (int s = 0; s < MIXFX_SLOTS; ++s) out->sync[s] = b[o++] == 1;
+        for (int s = 0; s < MIXFX_SLOTS; ++s) { const int mode = b[o++]; out->sync[s] = mode <= MIXFX_GUITAR_INPUT ? mode : MIXFX_FREE; }
     }
     if (size - o >= 4 + MIXFX_SLOTS * 9 && memcmp(b + o, "LFO1", 4) == 0)
     {

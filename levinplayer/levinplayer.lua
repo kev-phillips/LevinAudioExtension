@@ -41,6 +41,11 @@ local function same_position(a, b, key)
 	return a and b and a[key] == b[key]
 end
 
+-- The editor supplies live values on the track. Games use the song's META.
+local function state_config()
+	return (manager.current_track and manager.current_track.state_config) or current_metadata
+end
+
 local function boundary_changed(boundary, previous, current)
 	if not previous or not current then
 		return false
@@ -48,8 +53,17 @@ local function boundary_changed(boundary, previous, current)
 
 	if boundary == "order" then
 		return not same_position(previous, current, "order")
-	elseif boundary == "pattern" then
-		return not same_position(previous, current, "order") or not same_position(previous, current, "pattern")
+	elseif boundary == "pattern" or boundary == "beat" or boundary == "bar" then
+		if previous.order ~= current.order or previous.pattern ~= current.pattern then return true end
+		if not previous.row or not current.row then return false end
+		if current.row < previous.row then return true end
+		if boundary == "pattern" then return false end
+		local config = state_config()
+		local meter = config and config.pattern_meters and config.pattern_meters[tostring(current.pattern)] or config
+		local key = boundary == "beat" and "rows_per_beat" or "rows_per_bar"
+		local rows = math.max(1, tonumber(meter and meter[key]) or (boundary == "beat" and 4 or 16))
+		-- A game update can skip over the exact boundary row.
+		return math.floor(current.row / rows) ~= math.floor(previous.row / rows)
 	end
 
 	return not same_position(previous, current, "order")
@@ -322,11 +336,21 @@ local function run_cues(state)
 		return
 	end
 	last_cue_position = { order = state.order, row = state.row }
-	if next(cue_listeners) == nil then
+	local config = state_config()
+	local actions = config and config.cue_actions
+	if next(cue_listeners) == nil and not actions then
 		return
 	end
 	for _, cue in ipairs(current_cues()) do
 		if cue.order == state.order and (cue.row or 0) == state.row then
+			-- Optional score automation. The cue itself supplies the musical boundary.
+			local action = type(actions) == "table" and actions[cue.id]
+			if type(action) == "table" then
+				if type(action.state) == "string" then M.set_state(action.state, { boundary = "now" }) end
+				if type(action.scene) == "string" and native.fx_scene then
+					M.set_scene(action.scene, { duration = clamp(tonumber(action.glide) or 0, 0, 30) })
+				end
+			end
 			emit_cue(cue, state)
 		end
 	end
@@ -761,6 +785,18 @@ function M.set_mix(levels, options)
 		end
 	end
 	return touched
+end
+
+-- Recall a named music state. Explicit options override its saved transition.
+function M.set_state(name, options)
+	local config = state_config()
+	local levels = config and config.mixes and config.mixes[name]
+	if type(levels) ~= "table" then return 0 end
+	local saved = config.state_transitions and config.state_transitions[name]
+	local boundary = option_or(options, "boundary", option_or(saved, "boundary", "now"))
+	local duration = option_or(options, "duration", option_or(saved, "duration", 0))
+	if boundary == "now" then boundary = nil end
+	return M.set_mix(levels, { boundary = boundary, duration = duration })
 end
 
 -- .levinaudio metadata and cues ------------------------------------------------

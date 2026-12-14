@@ -37,12 +37,14 @@ typedef struct {
     int pos;                         // write position in the delay lines
     float lp[16];                    // filter states (combs, loops)
     float ap_state[12];
+    float guitar[2][4];              // interstage, speaker resonance and treble roll-off
     float phase;                     // LFO phase 0..1
     float hold_l, hold_r, hold_n;    // Gnârly's sample and hold
     float dtime;                     // delay: the time actually used (follows the target slowly)
-    float k[26]; int kwait;          // cached effect coefficients
+    float k[32]; int kwait;          // cached effect coefficients
     MixFxParam wet;                  // 1, or 0 while bypassed (the editor's A/B): the return fades
     int sync;                        // time or rate in beats of the song
+    MixFxParam amp_input;            // blend from level-following bus input to fixed guitar input
     int lfo_target;
     float lfo_phase, lfo_step, lfo_value;
     MixFxParam lfo_depth;
@@ -128,7 +130,16 @@ static inline void mixfx_bypass(MixFx *fx, int s, int on)
 {
     if (s >= 0 && s < MIXFX_SLOTS) mixfx__glide(&fx->slot[s].wet, on ? 0.f : 1.f, fx->rate / 100);
 }
-static inline void mixfx_set_sync(MixFx *fx, int s, int on) { if (s >= 0 && s < MIXFX_SLOTS) fx->slot[s].sync = on != 0; }
+enum { MIXFX_FREE, MIXFX_BEAT_SYNC, MIXFX_GUITAR_INPUT };
+
+static inline void mixfx_set_sync(MixFx *fx, int s, int mode)
+{
+    if (s < 0 || s >= MIXFX_SLOTS) return;
+    MixFxSlot *sl = &fx->slot[s];
+    sl->sync = mode == MIXFX_BEAT_SYNC;
+    if (sl->type == MIXFX_AMP)
+        mixfx__glide(&sl->amp_input, mode == MIXFX_GUITAR_INPUT ? 1.f : 0.f, fx->rate / 100);
+}
 static inline void mixfx_set_beat(MixFx *fx, float seconds) { if (seconds > 0.01f && seconds < 10.f) fx->beat_s = seconds; }
 
 static inline void mixfx_set_type(MixFx *fx, int s, int type)
@@ -140,9 +151,11 @@ static inline void mixfx_set_type(MixFx *fx, int s, int type)
     sl->type = type;
     if (sl->mem) memset(sl->mem, 0, sizeof(float) * (size_t)sl->mem_len);
     memset(sl->lp, 0, sizeof sl->lp); memset(sl->ap_state, 0, sizeof sl->ap_state);
+    memset(sl->guitar, 0, sizeof sl->guitar);
     sl->pos = 0; sl->phase = 0; sl->hold_l = sl->hold_r = sl->hold_n = 0; sl->dtime = -1; sl->kwait = 0;
     sl->lfo_target = -1; sl->lfo_phase = 0.25f; sl->lfo_value = 0.f;
     mixfx__jump(&sl->lfo_depth, 0.f);
+    mixfx__jump(&sl->amp_input, 0.f);
     for (int i = 0; i < MIXFX_PARAMS; ++i) mixfx__jump(&sl->p[i], mixfx_defaults[type][i]);
 }
 
@@ -180,6 +193,7 @@ static inline void mixfx_set(MixFx *fx, int s, int param, float v, float ms)
     {
         MixFxSlot *sl = &fx->slot[s];
         p = &sl->p[param];
+        if (sl->type == MIXFX_AMP && param < MIXFX_LEVEL) sl->kwait = 0;
         if (sl->type == MIXFX_UNDERTOW && (param == 0 || param == 2 || param == 3)) sl->kwait = 0;
     }
     if (!p) return;
@@ -497,6 +511,13 @@ static inline float mixfx__svf2(float x, const float *c, float *s, int output)
     return output == AMP_HIGH ? x - c[3] * v1 - v2 : v2;
 }
 
+// Bounded cubic soft knee. Unit slope at zero and zero slope at either rail.
+static inline float mixfx__valve(float x)
+{
+    x = fminf(1.5f, fmaxf(-1.5f, x));
+    return x * (1.f - (4.f / 27.f) * x * x);
+}
+
 static inline void mixfx__amp(MixFx *fx, MixFxSlot *sl, float inl, float inr, float *ol, float *or_)
 {
     const float drive = mixfx__param(sl, 0), feedback = mixfx__param(sl, 1),
@@ -538,7 +559,13 @@ static inline void mixfx__amp(MixFx *fx, MixFxSlot *sl, float inl, float inr, fl
         const float eleven = fmaxf(0.f, (drive - 0.96f) / (1.f - 0.96f));
         k[25] = eleven * eleven;
         k[24] *= 1.f - 0.18f * k[25];                             // trim the restored note body
-        sl->kwait = 32;
+        // Pick attack through the preamp, then a narrow speaker presence band.
+        k[26] = 1.f - expf(-tw * (6100.f - 2900.f * drive));
+        k[27] = 1.f - expf(-tw * (voice[1] * 0.85f));
+        mixfx__svf_coefs(k + 28, 2350.f + 950.f * cab, 1.8f, rate);
+        const int moving = sl->p[0].left || sl->p[1].left || sl->p[2].left || sl->p[3].left ||
+            sl->lfo_depth.cur > 0.f || sl->lfo_depth.left;
+        sl->kwait = moving ? 32 : 1 << 30;
     }
 
     // A short, damped loop excited by the cabinet. Recycle only its filtered
@@ -557,13 +584,26 @@ static inline void mixfx__amp(MixFx *fx, MixFxSlot *sl, float inl, float inr, fl
     const float active = k[8] > 0.f && fmaxf(sl->hold_l, sl->hold_r) > 1e-4f ? 1.f : 0.f;
     sl->hold_n += (active - sl->hold_n) * k[23];
     const float bloom = k[8] * sl->hold_n;
+    const float guitar = mixfx__next(&sl->amp_input);
 
     for (int c = 0; c < 2; ++c)
     {
         float *z = sl->lp + 8 * c, *sv = sl->ap_state + 6 * c;
 
-        // Put the send's level back after shaping the sound.
-        float x = input[c] * (MIXFX_AMP_REF / level[c]) + 1e-20f;
+        // Bus mode tracks the send's level. Guitar input uses unity gain into the
+        // nonlinear stages, so quieter picks stay cleaner with the same Drive.
+        float input_gain = 1.f, output_gain = 1.f;
+        if (guitar < 1.f)
+        {
+            input_gain = MIXFX_AMP_REF / level[c];
+            output_gain = level[c] / MIXFX_AMP_REF;
+            if (guitar > 0.f)
+            {
+                input_gain += (1.f - input_gain) * guitar;
+                output_gain += (1.f - output_gain) * guitar;
+            }
+        }
+        float x = input[c] * input_gain + 1e-20f;
         x -= mixfx__lp1(x, &z[0], k[0]);
         const float band = mixfx__lp1(x, &z[1], k[3]);
         x += (band - mixfx__lp1(band, &z[2], k[4])) * k[5];
@@ -571,12 +611,27 @@ static inline void mixfx__amp(MixFx *fx, MixFxSlot *sl, float inl, float inr, fl
         const float clean = x * 1.05f;
         const float gain = k[1] / (1.f + k[6] * z[6]);
         const float pre = x * gain;
-        float driven = tanhf(pre + 0.22f) - 0.2165181f;
-        const float a = fabsf(driven);
-        z[6] += (a - z[6]) * (a > z[6] ? 0.002f : 0.0002f);
-        const float hard = fmaxf(-0.56f, fminf(0.87f, pre));
-        const float clipping = fmaxf(0.f, (drive - 0.2f) / 0.8f);
-        driven += (hard - driven) * clipping;
+        // Keep the original bus transfer. Crossfade only during an input switch.
+        float driven = 0.f, sag = 0.f;
+        if (guitar < 1.f)
+        {
+            driven = tanhf(pre + 0.22f) - 0.2165181f;
+            sag = fabsf(driven);
+            const float hard = fmaxf(-0.56f, fminf(0.87f, pre));
+            driven += (hard - driven) * fmaxf(0.f, (drive - 0.2f) / 0.8f);
+        }
+        float *speaker = sl->guitar[c];
+        if (guitar > 0.f)
+        {
+            // A biased first stage rounds hard picks. Filter its harmonics before
+            // driving the second stage, instead of hard clipping the full band.
+            const float push = 0.32f + 1.5f * drive * drive;
+            const float first = mixfx__valve(pre * push + 0.32f) - mixfx__valve(0.32f);
+            const float power = mixfx__valve(3.25f * mixfx__lp1(first, speaker, k[26]));
+            driven += (power - driven) * guitar;
+            sag += (fabsf(power) - sag) * guitar;
+        }
+        z[6] += (sag - z[6]) * (sag > z[6] ? 0.002f : 0.0002f);
         if (k[7] > 0.f)
         {
             // Play the rectified octave against the clipped fundamental.
@@ -599,6 +654,12 @@ static inline void mixfx__amp(MixFx *fx, MixFxSlot *sl, float inl, float inr, fl
         x += k[21] * mixfx__svf2(x, k + 17, sv + 4, AMP_BAND);
         x = mixfx__svf2(x, k + 9, sv, AMP_LOW);
 
+        if (guitar > 0.f)
+        {
+            const float cone = x + 1.1f * mixfx__svf2(x, k + 28, speaker + 1, AMP_BAND);
+            x += (mixfx__lp1(cone, speaker + 3, k[27]) - x) * guitar;
+        }
+
         if (bloom > 1e-5f)
         {
             const float damped = mixfx__lp1(sl->mem[write + c], &z[7], k[22]);
@@ -611,7 +672,7 @@ static inline void mixfx__amp(MixFx *fx, MixFxSlot *sl, float inl, float inr, fl
         {
             sl->mem[write + c] = z[5] = z[7] = 0.f;
         }
-        output[c] = x * k[24] * (level[c] / MIXFX_AMP_REF);
+        output[c] = x * k[24] * output_gain;
     }
     if (++sl->pos >= delay) sl->pos = 0;
     *ol = output[0]; *or_ = output[1];
