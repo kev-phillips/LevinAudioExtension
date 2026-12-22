@@ -217,6 +217,10 @@ function init(self)
 		title = "Whispers in the Attic",
 		tags = { "ambient", "xm" },
 	})
+	player.define_track("spangle", "/res/common/assets/Spangle_Pants(game).levinaudio", {
+		title = "Spangle Pants",
+		tags = { "ambient", "levinaudio" },
+	})
 	player.define_track("test_1", "/res/common/assets/test_1.xm", {
 		title = "Test 1",
 		tags = { "demo", "xm" },
@@ -229,7 +233,7 @@ function init(self)
 		title = "Test 6",
 		tags = { "demo", "mod" },
 	})
-	player.define_playlist("examples", { "attic", "test_1", "test_20", "test_6" }, {
+	player.define_playlist("examples", { "attic", "spangle", "test_1", "test_20", "test_6" }, {
 		title = "Example Modules",
 		repeat_policy = "all",
 		transition = {

@@ -1,3 +1,5 @@
+#if !defined(DM_PLATFORM_IOS) || defined(__OBJC__)
+
 /**********************************************************************************************
 *
 *   raudio v1.1 - A simple and easy-to-use audio library based on miniaudio
@@ -3890,3 +3892,5 @@ static bool SaveFileText(const char *fileName, char *text)
 #undef AudioBuffer
 
 #endif      // SUPPORT_MODULE_RAUDIO
+
+#endif

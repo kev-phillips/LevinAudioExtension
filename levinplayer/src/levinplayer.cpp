@@ -1188,31 +1188,10 @@ static dmExtension::Result OnUpdateRAudio(dmExtension::Params* params)
     return dmExtension::RESULT_OK;
 }
 
-static void OnEventRAudio(dmExtension::Params* params, const dmExtension::Event* event)
-{
-    switch(event->m_Event)
-    {
-        case EXTENSION_EVENT_ID_ACTIVATEAPP:
-            dmLogInfo("OnEventRAudio - EVENT_ID_ACTIVATEAPP");
-            break;
-        case EXTENSION_EVENT_ID_DEACTIVATEAPP:
-            dmLogInfo("OnEventRAudio - EVENT_ID_DEACTIVATEAPP");
-            break;
-        case EXTENSION_EVENT_ID_ICONIFYAPP:
-            dmLogInfo("OnEventRAudio - EVENT_ID_ICONIFYAPP");
-            break;
-        case EXTENSION_EVENT_ID_DEICONIFYAPP:
-            dmLogInfo("OnEventRAudio - EVENT_ID_DEICONIFYAPP");
-            break;
-        default:
-            break;
-    }
-}
-
 // Defold SDK uses a macro for setting up extension entry points:
 //
 // DM_DECLARE_EXTENSION(symbol, name, app_init, app_final, init, update, on_event, final)
 
 // RAudio is the C++ symbol that holds all relevant extension data.
 // It must match the name field in the `ext.manifest`
-DM_DECLARE_EXTENSION(LevinPlayer, LIB_NAME, AppInitializeRAudio, AppFinalizeRAudio, InitializeRAudio, OnUpdateRAudio, OnEventRAudio, FinalizeRAudio)
+DM_DECLARE_EXTENSION(LevinPlayer, LIB_NAME, AppInitializeRAudio, AppFinalizeRAudio, InitializeRAudio, OnUpdateRAudio, nullptr, FinalizeRAudio)

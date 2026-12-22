@@ -22,7 +22,7 @@ platforms:
       excludeSymbols: []
       symbols: []
       libs: []
-      frameworks: []
+      frameworks: ["AVFoundation", "AudioToolbox", "CoreFoundation", "Foundation"]
       linkFlags: []
   arm64-ios:
     context:
@@ -30,15 +30,18 @@ platforms:
       excludeSymbols: []
       symbols: []
       libs: []
-      frameworks: []
+      frameworks: ["AVFoundation", "AudioToolbox", "CoreFoundation", "Foundation"]
       linkFlags: []
+  arm64_sim-ios:
+    context:
+      frameworks: ["AVFoundation", "AudioToolbox", "CoreFoundation", "Foundation"]
   x86_64-ios:
     context:
       excludeLibs: []
       excludeSymbols: []
       symbols: []
       libs: []
-      frameworks: []
+      frameworks: ["AVFoundation", "AudioToolbox", "CoreFoundation", "Foundation"]
       linkFlags: []
   armv7-android:
     context:
