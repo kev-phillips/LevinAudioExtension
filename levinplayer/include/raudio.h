@@ -241,6 +241,19 @@ int LevinMixCurrentScene(void);                                   // from 0, or 
 int LevinMixHasOwnEnv(void);
 void LevinMixRowsPerBar(int rows);                                 // the song's bar, for effects synced to "1 bar"
 void LevinMixFree(void);
+
+// LevinPlayer: sound effects in the same room (see levinsfx.h)
+int LevinSfxLoad(const void *pcm, int frames, int rate, int loop);   // 16-bit mono; returns its number, or 0
+void LevinSfxUnload(int sound);
+unsigned int LevinSfxPlay(int sound, float gain, float speed, float pan, const float *sends, int direct);   // a handle, or 0
+int LevinSfxSet(unsigned int handle, float gain, float speed, float pan, float ms);   // NAN: leave it
+int LevinSfxStop(unsigned int handle, float ms);
+void LevinSfxStopAll(float ms);
+int LevinSfxPlaying(unsigned int handle);
+void LevinSfxVolume(float gain, float ms);
+void LevinSfxMix(const float *levels, float ms);                     // 8 levels, NAN: the scene's; 0: all the scene's
+void LevinSfxFree(void);
+void SetMusicGain(float gain);                                       // the music only; SetMasterVolume turns everything
 void StopMusicStream(Music music);                              // Stop music playing
 void PauseMusicStream(Music music);                             // Pause music playing
 void ResumeMusicStream(Music music);                            // Resume playing paused music

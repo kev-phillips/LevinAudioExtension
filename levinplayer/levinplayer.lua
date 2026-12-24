@@ -897,6 +897,9 @@ end
 --   player.current_scene()                         -- "cave"
 --   player.load_env("/music/cave.levinaudio")      -- another file's room, whatever song plays
 --   player.clear_env()                             -- back to the room the song came with
+--   player.set_sfx_mix({ highcut = 0.4 }, { duration = 0.3 })  -- the game's own levels for its
+--                                                   sound effects, over the scene's (1.6)
+--   player.set_sfx_mix(nil, { duration = 2 })      -- back to the scene's
 -- duration in seconds (default: a jump for scenes, a quarter second for rooms).
 local function fx_needed(what)
 	if native.fx_scene then
@@ -917,6 +920,26 @@ function M.set_scene(name, options)
 	local names = native.fx_scenes()
 	print("levinplayer: no Mix FX scene called " .. tostring(name) .. (#names > 0 and (" (there are: " .. table.concat(names, ", ") .. ")") or " (this music has no Mix FX)") .. ".")
 	return false
+end
+
+-- Sound effects (levinplayer.sfx_play) go through the room, as the FX Bank does on STÖRM's Mix FX
+-- page. These lean on that for as long as the game likes, whatever the scene; all 0 to 1:
+--   send1, send2, send3   how much goes to each effect slot
+--   dry                   how much is heard without them
+--   lowcut, highcut, reso, level   the EQ, on sound effects only (highcut 1: off)
+-- Anything not given stays the scene's.
+local SFX_LEVELS = { send1 = true, send2 = true, send3 = true, dry = true, lowcut = true, highcut = true, reso = true, level = true }
+function M.set_sfx_mix(levels, options)
+	if not native.sfx_mix then
+		print("levinplayer: set_sfx_mix needs LevinPlayer 1.6.")
+		return false
+	end
+	for name, value in pairs(levels or {}) do
+		assert(SFX_LEVELS[name], "set_sfx_mix: no level called " .. tostring(name))
+		assert(type(value) == "number", "set_sfx_mix: " .. name .. " needs a number")
+	end
+	native.sfx_mix(levels, ((options or {}).duration or 0.25) * 1000)
+	return true
 end
 
 function M.scenes()

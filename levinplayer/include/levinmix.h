@@ -39,6 +39,7 @@ typedef struct
     float eq[4];
     int channels;                                 // routes given (the rest: no sends, dry)
     float route[LEVINMIX_CHANNELS][4];            // three sends, then the dry level
+    float bank[4];                                // the same for the game's sound effects (levinsfx.h)
 } LevinMixSceneData;
 
 typedef struct
@@ -119,7 +120,12 @@ static inline int levinmix_parse(const unsigned char *b, uint32_t size, LevinBus
     else
         for (int i = 1; i < kept; ++i) { out->scene[i].channels = out->scene[0].channels; memcpy(out->scene[i].route, out->scene[0].route, sizeof out->scene[0].route); }
     #undef TABLE
-    if (size - o >= 4 && memcmp(b + o, "FXR1", 4) == 0) { o += 4; NEED(n * 16); o += (uint32_t)n * 16; }   // the FX Bank's routing: the editor's
+    for (int i = 0; i < kept; ++i) out->scene[i].bank[3] = 1.f;                   // the FX Bank's routing: none, so dry
+    if (size - o >= 4 && memcmp(b + o, "FXR1", 4) == 0)
+    {
+        o += 4; NEED(n * 16);
+        for (int i = 0; i < n; ++i) for (int k = 0; k < 4; ++k) { if (i < kept) out->scene[i].bank[k] = levinmix__f32(b + o); o += 4; }
+    }
     if (size - o >= 4 && memcmp(b + o, "SYN1", 4) == 0)
     {
         o += 4; NEED(4);

@@ -297,6 +297,7 @@ typedef struct tagBITMAPINFOHEADER {
     #undef C
     #undef R
     #include "levinmix.h"               // LevinPlayer: STÖRM's Mix FX over the XM's sends
+    #include "levinsfx.h"               // ...and the game's sound effects through the same
 
     #if defined(_MSC_VER)
         #pragma warning(pop)        // Disable MSVC warning suppression
@@ -499,6 +500,7 @@ static void ClearAudioBufferData(AudioBuffer *buffer);
 // is playing cut the waveform straight to silence, and that step is a click; instead the output
 // glides to silence over about 12 ms first (and back up on resume). The mixer moves outputGain
 // towards outputTarget a little each frame.
+static float musicGain = 1.0f, musicGainTarget = 1.0f;   // (see SetMusicGain)
 static volatile float outputGain = 1.0f, outputTarget = 1.0f;
 #define OUTPUT_FADE_SECONDS 0.012f
 
@@ -622,6 +624,9 @@ bool IsAudioDeviceReady(void)
 {
     return AUDIO.System.isReady;
 }
+
+// LevinPlayer: the music's level, leaving sound effects alone (master volume turns both)
+void SetMusicGain(float gain) { AudioLock(); musicGainTarget = gain < 0.0f ? 0.0f : gain; AudioUnlock(); }
 
 // Set master volume (listener)
 void SetMasterVolume(float volume)
@@ -1958,23 +1963,26 @@ void SeekMusicStream(Music music, float position)
 static LevinMix levinMix = { };
 static bool levinMixInit = false;
 static LevinMix *LevinMixState(void) { if (!levinMixInit) { levinmix_init(&levinMix); levinMixInit = true; } return &levinMix; }
+// Sound effects have a rack of their own that follows the music's (levinsfx.h)
+static LevinSfx *levinSfx = NULL;
+static void LevinSfxFollow(float ms) { if (levinSfx) levinsfx_follow(levinSfx, &levinMix, ms); }
 static int LevinMixRate(void) { return levinMix.ok ? levinMix.rate : (AUDIO.System.device.sampleRate ? (int)AUDIO.System.device.sampleRate : 48000); }
 void LevinMixSong(const unsigned char *buss, unsigned int size, int sampleRate, float glideMs)
 {
     LevinMix *m = LevinMixState();
-    AudioLock(); levinmix_song(m, buss, size, sampleRate > 0 ? sampleRate : LevinMixRate(), glideMs); AudioUnlock();
+    AudioLock(); levinmix_song(m, buss, size, sampleRate > 0 ? sampleRate : LevinMixRate(), glideMs); LevinSfxFollow(glideMs); AudioUnlock();
 }
 void LevinMixSetEnv(const unsigned char *buss, unsigned int size, float glideMs)
 {
     LevinMix *m = LevinMixState();
-    AudioLock(); levinmix_set_env(m, buss, size, LevinMixRate(), glideMs); AudioUnlock();
+    AudioLock(); levinmix_set_env(m, buss, size, LevinMixRate(), glideMs); LevinSfxFollow(glideMs); AudioUnlock();
 }
 int LevinMixScene(const char *name, float ms)
 {
     LevinMix *m = LevinMixState();
     const int i = levinmix_find_scene(m, name);
     if (i < 0) return 0;
-    AudioLock(); levinmix_scene(m, i, ms); AudioUnlock();
+    AudioLock(); levinmix_scene(m, i, ms); LevinSfxFollow(ms); AudioUnlock();
     return 1;
 }
 int LevinMixSceneCount(void) { return levinMixInit && levinMix.ok ? levinMix.now.scene_count : 0; }
@@ -1983,6 +1991,68 @@ int LevinMixCurrentScene(void) { return LevinMixSceneCount() ? levinMix.scene : 
 int LevinMixHasOwnEnv(void) { return levinMixInit && levinMix.own_env; }
 void LevinMixRowsPerBar(int rows) { LevinMixState()->rows_per_bar = rows > 0 && rows < 1024 ? rows : 0; }
 void LevinMixFree(void) { if (levinMixInit) { levinmix_free(&levinMix); levinmix_init(&levinMix); } }
+
+static LevinSfx *LevinSfxState(void)
+{
+    if (levinSfx || !AUDIO.System.isReady) return levinSfx;
+    LevinSfx *s = (LevinSfx *)RL_MALLOC(sizeof(LevinSfx));
+    if (!s) return NULL;
+    levinsfx_init(s, (int)AUDIO.System.device.sampleRate);
+    levinsfx_follow(s, LevinMixState(), 0);
+    AudioLock(); levinSfx = s; AudioUnlock();
+    return s;
+}
+int LevinSfxLoad(const void *pcm, int frames, int rate, int loop)
+{
+    LevinSfx *s = LevinSfxState();
+    if (!s) return 0;
+    AudioLock(); const int id = levinsfx_load(s, pcm, frames, rate, loop); AudioUnlock();
+    return id;
+}
+void LevinSfxUnload(int sound) { if (levinSfx) { AudioLock(); levinsfx_unload(levinSfx, sound); AudioUnlock(); } }
+unsigned int LevinSfxPlay(int sound, float gain, float speed, float pan, const float *sends, int direct)
+{
+    if (!levinSfx) return 0;
+    AudioLock(); const unsigned int handle = levinsfx_play(levinSfx, sound, gain, speed, pan, sends, direct); AudioUnlock();
+    return handle;
+}
+int LevinSfxSet(unsigned int handle, float gain, float speed, float pan, float ms)
+{
+    if (!levinSfx) return 0;
+    AudioLock(); const int ok = levinsfx_set(levinSfx, handle, gain, speed, pan, ms); AudioUnlock();
+    return ok;
+}
+int LevinSfxStop(unsigned int handle, float ms)
+{
+    if (!levinSfx) return 0;
+    AudioLock(); const int ok = levinsfx_stop(levinSfx, handle, ms); AudioUnlock();
+    return ok;
+}
+void LevinSfxStopAll(float ms) { if (levinSfx) { AudioLock(); levinsfx_stop_all(levinSfx, ms); AudioUnlock(); } }
+int LevinSfxPlaying(unsigned int handle)
+{
+    if (!levinSfx) return 0;
+    AudioLock(); const int ok = levinsfx_playing(levinSfx, handle); AudioUnlock();
+    return ok;
+}
+void LevinSfxVolume(float gain, float ms) { LevinSfx *s = LevinSfxState(); if (s) { AudioLock(); levinsfx_volume(s, gain, ms); AudioUnlock(); } }
+void LevinSfxMix(const float *levels, float ms)
+{
+    LevinSfx *s = LevinSfxState();
+    if (!s) return;
+    AudioLock();
+    levinsfx_release_mix(s);
+    for (int k = 0; levels && k < LEVINSFX_MIX_COUNT; ++k) if (isfinite(levels[k])) levinsfx_set_mix(s, k, levels[k]);
+    levinsfx_follow(s, LevinMixState(), ms);
+    AudioUnlock();
+}
+// (once the device is closed: nothing is playing it)
+void LevinSfxFree(void) { if (levinSfx) { levinsfx_free(levinSfx); RL_FREE(levinSfx); levinSfx = NULL; } }
+static void LevinSfxRender(float *out, int frames, int channels)
+{
+    if (!levinSfx || channels != 2) return;
+    levinsfx_mix(levinSfx, levinMixInit ? &levinMix : NULL, out, frames);
+}
 #else
 void LevinMixSong(const unsigned char *, unsigned int, int, float) {}
 void LevinMixSetEnv(const unsigned char *, unsigned int, float) {}
@@ -1993,6 +2063,17 @@ int LevinMixCurrentScene(void) { return -1; }
 int LevinMixHasOwnEnv(void) { return 0; }
 void LevinMixRowsPerBar(int) {}
 void LevinMixFree(void) {}
+int LevinSfxLoad(const void *, int, int, int) { return 0; }
+void LevinSfxUnload(int) {}
+unsigned int LevinSfxPlay(int, float, float, float, const float *, int) { return 0; }
+int LevinSfxSet(unsigned int, float, float, float, float) { return 0; }
+int LevinSfxStop(unsigned int, float) { return 0; }
+void LevinSfxStopAll(float) {}
+int LevinSfxPlaying(unsigned int) { return 0; }
+void LevinSfxVolume(float, float) {}
+void LevinSfxMix(const float *, float) {}
+void LevinSfxFree(void) {}
+static void LevinSfxRender(float *, int, int) {}
 #endif
 
 void UpdateMusicStream(Music music)
@@ -3632,6 +3713,23 @@ static void OnSendAudioDataToDevice(ma_device *pDevice, void *pFramesOut, const 
             }
         }
     }
+
+    // the music's own level (SetMusicGain): so far only music is in here
+    if (pDevice->playback.format == ma_format_f32 && (musicGain != musicGainTarget || musicGain != 1.0f))
+    {
+        const float step = 1.0f/(0.02f*(float)pDevice->sampleRate);
+        const ma_uint32 channels = pDevice->playback.channels;
+        float *out = (float *)pFramesOut;
+        for (ma_uint32 frame = 0; frame < frameCount; frame++)
+        {
+            if (musicGain < musicGainTarget) musicGain = (musicGain + step > musicGainTarget) ? musicGainTarget : musicGain + step;
+            else if (musicGain > musicGainTarget) musicGain = (musicGain - step < musicGainTarget) ? musicGainTarget : musicGain - step;
+            for (ma_uint32 c = 0; c < channels; c++) out[frame*channels + c] *= musicGain;
+        }
+    }
+
+    // the game's sound effects, in the music's room (levinsfx.h)
+    if (pDevice->playback.format == ma_format_f32) LevinSfxRender((float *)pFramesOut, (int)frameCount, (int)pDevice->playback.channels);
 
     rAudioProcessor *processor = AUDIO.mixedProcessor;
     while (processor)

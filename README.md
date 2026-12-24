@@ -249,6 +249,27 @@ player.load_env("/music/cave.levinaudio")        -- another file's room, for wha
 player.clear_env()                               -- back to the room the song came with
 ```
 
+#### Sound effects in the room (1.6)
+
+The game's sounds can play through the same rack, so a footstep in the cave gets the cave. Each scene has an **FX Bank** row on STÖRM's Mix FX page: how much of every sound goes to each slot, and how much is heard dry. LevinPlayer follows it, and the scene's EQ, with or without music playing.
+
+```lua
+local id = levinplayer.sfx_load(pcm, 32000, false)       -- 16-bit mono PCM in a string; true: a loop
+local h = levinplayer.sfx_play(id, 0.5, 1, 0)            -- gain, speed, pan
+levinplayer.sfx_play(button, 0.5, 1, 0, true)            -- true: round the room, for buttons and menus
+levinplayer.sfx_set(h, 0.8, 1.2, nil, 100)               -- gain, speed, pan, over ms (nil: leave it)
+levinplayer.sfx_stop(h, 200)                             -- fades over ms
+
+player.set_sfx_mix({ send1 = 0.9, highcut = 0.35 }, { duration = 0.1 })   -- a bang went off
+player.set_sfx_mix(nil, { duration = 2 })                                 -- ears recover: the scene's levels again
+```
+
+`sfx_play` can take three sends of the sound's own after `direct`. There are 32 voices; when they are all busy the quietest one-shot gives way. Also `sfx_unload(id)`, `sfx_stop_all(ms)`, `sfx_playing(h)` and `sfx_volume(gain, ms)`. `master_volume` turns everything; `music_gain(gain)` turns only the music.
+
+Sounds are mixed in the audio callback, so they start at once (the music is mixed well ahead). They have a copy of the rack to themselves, which takes about 2.5 MB of memory once a sound and a room are both loaded, and no time when nothing is playing.
+
+PCM can come from anywhere. STÖRM's `levinfx.lua` makes it at run time from the FX Bank in a `.levinaudio` file, so no recordings ship with the game.
+
 The natives are `levinplayer.fx_scene(name, ms)`, `fx_scenes()`, `fx_current_scene()`, `fx_load_env(resource, ms)` and `fx_clear_env(ms)`. Songs without Mix FX play exactly as before (the effects aren't even set up until a song has them). XM only.
 
 The byte layout is documented in `levinplayer/include/levinaudio.h`. Unknown chunks are skipped, so files with extra data (such as editor project data) still play in this player.

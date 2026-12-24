@@ -382,5 +382,21 @@ test("Mix FX: scenes by name, in milliseconds to the engine; another file's room
 	levinplayer.fx_scene = saved
 end)
 
+test("sound effects: the game's own levels over the scene's", function()
+	levinplayer.sfx_mix = record("sfx_mix")
+	eq(player.set_sfx_mix({ send1 = 0.9, highcut = 0.35 }, { duration = 0.1 }), true)
+	eq(find_calls("sfx_mix")[1][2].highcut, 0.35)
+	eq(find_calls("sfx_mix")[1][3], 100)
+	player.set_sfx_mix(nil)
+	eq(find_calls("sfx_mix")[2][2], nil)
+	eq(find_calls("sfx_mix")[2][3], 250)
+	eq(pcall(player.set_sfx_mix, { reverb = 1 }), false, "a level that doesn't exist")
+	levinplayer.sfx_mix = nil
+	local old_print = print
+	print = function() end
+	eq(player.set_sfx_mix({ dry = 1 }), false, "an older native binary")
+	print = old_print
+end)
+
 print(string.format("%d passed, %d failed", passed, failed))
 if failed > 0 then os.exit(1) end

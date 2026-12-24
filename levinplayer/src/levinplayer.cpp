@@ -328,6 +328,13 @@ static int mastervolume(lua_State *L)
 }
 
 
+// The music's level, leaving sound effects alone: levinplayer.music_gain(0.8)
+static int musicgain(lua_State *L)
+{
+    SetMusicGain((float)luaL_checknumber(L, 1));
+    return 0;
+}
+
 static int loadmusic(lua_State *L)
 {
     const char *str = luaL_checkstring(L, 1);
@@ -519,6 +526,55 @@ static int fxloadenv(lua_State *L)
 static int fxclearenv(lua_State *L)
 {
     LevinMixSetEnv(0, 0, (float)luaL_optnumber(L, 1, MIX_GLIDE_MS));
+    return 0;
+}
+
+// ---- Sound effects in the room (1.6, levinsfx.h) -------------------------------------------
+// Sounds are PCM strings (STÖRM's levinfx.lua makes them from an FX Bank at run time).
+//   local id = levinplayer.sfx_load(pcm, rate, loop)      -- 16-bit mono; nil if it can't
+//   local h = levinplayer.sfx_play(id, gain, speed, pan, direct, send1, send2, send3)
+//   levinplayer.sfx_set(h, gain, speed, pan, ms)          -- nil leaves a setting alone
+//   levinplayer.sfx_mix({ send1 = 0.5, highcut = 0.3 }, ms)   -- the game's own levels; nil: the scene's
+static float OptNumber(lua_State *L, int at, float otherwise) { return lua_isnoneornil(L, at) ? otherwise : (float)luaL_checknumber(L, at); }
+static int sfxload(lua_State *L)
+{
+    size_t size = 0;
+    const char *pcm = luaL_checklstring(L, 1, &size);
+    const int id = LevinSfxLoad(pcm, (int)(size / 2), (int)luaL_checkinteger(L, 2), lua_toboolean(L, 3));
+    if (id) lua_pushinteger(L, id); else lua_pushnil(L);
+    return 1;
+}
+static int sfxunload(lua_State *L) { LevinSfxUnload((int)luaL_checkinteger(L, 1)); return 0; }
+static int sfxplay(lua_State *L)
+{
+    const float sends[3] = { OptNumber(L, 6, 0), OptNumber(L, 7, 0), OptNumber(L, 8, 0) };
+    const unsigned int handle = LevinSfxPlay((int)luaL_checkinteger(L, 1), OptNumber(L, 2, 1), OptNumber(L, 3, 1), OptNumber(L, 4, 0), sends, lua_toboolean(L, 5));
+    if (handle) lua_pushinteger(L, (lua_Integer)handle); else lua_pushnil(L);
+    return 1;
+}
+static int sfxset(lua_State *L)
+{
+    lua_pushboolean(L, LevinSfxSet((unsigned int)luaL_checkinteger(L, 1), OptNumber(L, 2, NAN), OptNumber(L, 3, NAN), OptNumber(L, 4, NAN), OptNumber(L, 5, 40)));
+    return 1;
+}
+static int sfxstop(lua_State *L) { lua_pushboolean(L, LevinSfxStop((unsigned int)luaL_checkinteger(L, 1), OptNumber(L, 2, 0))); return 1; }
+static int sfxstopall(lua_State *L) { LevinSfxStopAll(OptNumber(L, 1, 60)); return 0; }
+static int sfxplaying(lua_State *L) { lua_pushboolean(L, LevinSfxPlaying((unsigned int)luaL_checkinteger(L, 1))); return 1; }
+static int sfxvolume(lua_State *L) { LevinSfxVolume((float)luaL_checknumber(L, 1), OptNumber(L, 2, 0)); return 0; }
+static int sfxmix(lua_State *L)
+{
+    static const char *names[8] = { "send1", "send2", "send3", "dry", "lowcut", "highcut", "reso", "level" };
+    const float ms = OptNumber(L, 2, 0);
+    if (lua_isnoneornil(L, 1)) { LevinSfxMix(0, ms); return 0; }
+    luaL_checktype(L, 1, LUA_TTABLE);
+    float levels[8];
+    for (int k = 0; k < 8; ++k)
+    {
+        lua_getfield(L, 1, names[k]);
+        levels[k] = lua_isnil(L, -1) ? NAN : (float)luaL_checknumber(L, -1);
+        lua_pop(L, 1);
+    }
+    LevinSfxMix(levels, ms);
     return 0;
 }
 
@@ -1121,7 +1177,17 @@ static const luaL_reg Module_methods[] =
     {"is_section_waiting", issectionwaiting},
     {"unload_music", unloadmusic},
     {"build_path", buildpath},
+    {"sfx_load", sfxload},
+    {"sfx_unload", sfxunload},
+    {"sfx_play", sfxplay},
+    {"sfx_set", sfxset},
+    {"sfx_stop", sfxstop},
+    {"sfx_stop_all", sfxstopall},
+    {"sfx_playing", sfxplaying},
+    {"sfx_volume", sfxvolume},
+    {"sfx_mix", sfxmix},
     {"master_volume", mastervolume},
+    {"music_gain", musicgain},
     {0, 0}
 };
 
@@ -1175,6 +1241,7 @@ static dmExtension::Result FinalizeRAudio(dmExtension::Params* params)
     FreeResourceMusicData();
     ClearFadeState();
     CloseAudioDevice();
+    LevinSfxFree();
     LevinMixFree();
     return dmExtension::RESULT_OK;
 }
